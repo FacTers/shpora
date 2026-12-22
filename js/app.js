@@ -1,0 +1,1144 @@
+/* ==========================================================================
+   Шпора — клиентское приложение (без фреймворков и внешних запросов)
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  var DATA = window.SHPORA_DATA || { subjects: [] };
+  var BASE_TITLE = 'Шпора — ответы к экзамену';
+  var STORE_VIEWED = 'shpora:viewed';
+  var STORE_TEXT = 'shpora:text-size';
+  var STORE_TIP = 'shpora:install-tip-dismissed';
+  var TEXT_SIZE_LABELS = ['обычный', 'крупный', 'очень крупный'];
+
+  var view = document.getElementById('view');
+  var reader = document.getElementById('reader');
+  var readerScroll = document.getElementById('readerScroll');
+  var readerArticle = document.getElementById('readerArticle');
+  var readerBackBtn = document.getElementById('readerBack');
+  var readerAaBtn = document.getElementById('readerAa');
+  var readerPrevBtn = document.getElementById('readerPrev');
+  var readerNextBtn = document.getElementById('readerNext');
+  var readerPrevCode = document.getElementById('readerPrevCode');
+  var readerNextCode = document.getElementById('readerNextCode');
+  var readerPos = document.getElementById('readerPos');
+  var readerCode = document.getElementById('readerCode');
+  var readerCount = document.getElementById('readerCount');
+  var toastEl = document.getElementById('toast');
+
+  var state = {
+    baseKey: null,
+    baseSubjectId: null,
+    readerFromList: false,
+    current: null,
+    lastFocus: null,
+    swStatus: 'preparing'
+  };
+
+  /* ------------------------------ Утилиты -------------------------------- */
+
+  function qsa(selector, root) {
+    return Array.prototype.slice.call((root || document).querySelectorAll(selector));
+  }
+
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function icon(id, extraClass) {
+    return '<svg class="icon' + (extraClass ? ' ' + extraClass : '') + '" aria-hidden="true" focusable="false"><use href="#' + id + '"></use></svg>';
+  }
+
+  function plural(n, forms) {
+    var n10 = n % 10;
+    var n100 = n % 100;
+    if (n10 === 1 && n100 !== 11) return forms[0];
+    if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return forms[1];
+    return forms[2];
+  }
+
+  function safeGet(key) {
+    try { return window.localStorage.getItem(key); } catch (e) { return null; }
+  }
+
+  function safeSet(key, value) {
+    try { window.localStorage.setItem(key, value); } catch (e) { /* приватный режим и т. п. */ }
+  }
+
+  function getSubject(id) {
+    for (var i = 0; i < DATA.subjects.length; i++) {
+      if (DATA.subjects[i].id === id) return DATA.subjects[i];
+    }
+    return null;
+  }
+
+  function subjectHash(id) { return '#/s/' + encodeURIComponent(id); }
+  function itemHash(id, kind, n) { return '#/s/' + encodeURIComponent(id) + '/' + kind + '/' + n; }
+
+  function listFor(subject, kind) {
+    return subject[kind === 't' ? 'theory' : 'practice'] || [];
+  }
+
+  function findItem(list, n) {
+    for (var i = 0; i < list.length; i++) if (list[i].n === n) return i;
+    return -1;
+  }
+
+  /* ------------------------------ Прогресс ------------------------------- */
+
+  var viewedStore = (function () {
+    try {
+      var parsed = JSON.parse(safeGet(STORE_VIEWED) || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) { return {}; }
+  })();
+
+  // Перечитываем прогресс из localStorage: так он не «застывает», если билеты
+  // открывали в другой вкладке или в установленном приложении.
+  function syncViewed() {
+    try {
+      var parsed = JSON.parse(safeGet(STORE_VIEWED) || '{}');
+      if (parsed && typeof parsed === 'object') viewedStore = parsed;
+    } catch (e) { /* оставляем то, что уже в памяти */ }
+    return viewedStore;
+  }
+
+  function isViewed(subjectId, kind, n) {
+    var arr = syncViewed()[subjectId];
+    return !!arr && arr.indexOf(kind + n) !== -1;
+  }
+
+  function markViewed(subjectId, kind, n) {
+    var store = syncViewed();
+    var arr = store[subjectId];
+    if (!arr) { arr = store[subjectId] = []; }
+    var key = kind + n;
+    if (arr.indexOf(key) !== -1) return false;
+    arr.push(key);
+    safeSet(STORE_VIEWED, JSON.stringify(store));
+    return true;
+  }
+
+  function getProgress(subject) {
+    var theory = subject.theory || [];
+    var practice = subject.practice || [];
+    var arr = syncViewed()[subject.id] || [];
+    var tv = 0, pv = 0;
+    theory.forEach(function (item) { if (arr.indexOf('t' + item.n) !== -1) tv++; });
+    practice.forEach(function (item) { if (arr.indexOf('p' + item.n) !== -1) pv++; });
+    return {
+      theoryTotal: theory.length,
+      practiceTotal: practice.length,
+      theoryViewed: tv,
+      practiceViewed: pv
+    };
+  }
+
+  function progressLabel(viewed, total) {
+    if (total > 0 && viewed >= total) return 'Всё просмотрено';
+    return 'Просмотрено ' + viewed + ' из ' + total;
+  }
+
+  /* ------------------------------- Иконки -------------------------------- */
+
+  function netPillHtml() {
+    var online = navigator.onLine !== false;
+    return '<span class="net-pill" data-net-pill data-state="' + (online ? 'online' : 'offline') + '" role="status">' +
+      '<span class="net-pill__dot"></span><span data-net-text>' + (online ? 'Онлайн' : 'Офлайн') + '</span></span>';
+  }
+
+  function swStatusHtml() {
+    return '<div class="footer__status" data-sw-status data-state="' + state.swStatus + '">' +
+      '<span class="status-dot"></span><span data-sw-text>' + escapeHtml(swStatusText(state.swStatus)) + '</span></div>';
+  }
+
+  function swStatusText(status) {
+    switch (status) {
+      case 'ready': return 'Офлайн-режим готов';
+      case 'unsupported': return 'Офлайн-режим не поддерживается браузером';
+      case 'failed': return 'Не удалось включить офлайн-режим';
+      default: return 'Готовим офлайн-режим…';
+    }
+  }
+
+  /* ----------------------------- Установка ------------------------------- */
+
+  function isIosDevice() {
+    var ua = navigator.userAgent || '';
+    return /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+
+  function isStandalone() {
+    var mq = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+    return mq || window.navigator.standalone === true;
+  }
+
+  function shouldShowInstallTip() {
+    if (safeGet(STORE_TIP) === '1') return false;
+    return isIosDevice() && !isStandalone();
+  }
+
+  function installTipHtml() {
+    return '<aside class="install-tip" aria-label="Совет по установке">' +
+      '<span class="install-tip__icon" aria-hidden="true">' + icon('i-share') + '</span>' +
+      '<div><strong>Установите на экран «Домой»</strong>' +
+      '<p>Нажмите «Поделиться» → «На экран „Домой“». «Шпора» откроется как приложение и будет работать без интернета.</p></div>' +
+      '<button type="button" class="install-tip__close" data-dismiss-tip aria-label="Скрыть подсказку">' + icon('i-close') + '</button>' +
+      '</aside>';
+  }
+
+  /* ------------------------------ Главная -------------------------------- */
+
+  function subjectCardHtml(subject) {
+    if (subject.status !== 'ready') {
+      return '<a class="subject-card subject-card--empty" href="' + subjectHash(subject.id) + '">' +
+        '<span class="subject-card__icon">' + icon(subject.icon || 'i-sigma') + '</span>' +
+        '<span class="subject-card__body">' +
+          '<span class="subject-card__meta"><span class="subject-card__eyebrow">' + escapeHtml(subject.eyebrow || '') + '</span>' +
+          '<span class="badge-soon">Скоро</span></span>' +
+          '<span class="subject-card__title">' + escapeHtml(subject.title) + '</span>' +
+          '<span class="subject-card__subtitle">' + escapeHtml(subject.subtitle || 'Материалы готовятся') + '</span>' +
+        '</span>' +
+        '<span class="subject-card__chev" aria-hidden="true">' + icon('i-chevron-right') + '</span>' +
+        '</a>';
+    }
+
+    var p = getProgress(subject);
+    var total = p.theoryTotal + p.practiceTotal;
+    var viewed = p.theoryViewed + p.practiceViewed;
+    var pct = total ? Math.round(viewed / total * 100) : 0;
+    var id = escapeHtml(subject.id);
+
+    return '<a class="subject-card subject-card--featured" href="' + subjectHash(subject.id) + '">' +
+      icon(subject.icon || 'i-db', 'subject-card__watermark') +
+      '<span class="subject-card__top">' +
+        '<span class="subject-card__icon">' + icon(subject.icon || 'i-db') + '</span>' +
+        '<span class="subject-card__badge">' + total + ' ' + plural(total, ['билет', 'билета', 'билетов']) + '</span>' +
+      '</span>' +
+      '<span class="subject-card__eyebrow">' + escapeHtml(subject.eyebrow || '') + '</span>' +
+      '<span class="subject-card__title">' + escapeHtml(subject.title) + '</span>' +
+      '<span class="subject-card__subtitle">' + escapeHtml(subject.subtitle || '') + '</span>' +
+      '<span class="subject-card__tags">' +
+        '<span class="tag">' + icon('i-book') + 'Теория · ' + p.theoryTotal + '</span>' +
+        '<span class="tag">' + icon('i-sparkle') + 'Практика · ' + p.practiceTotal + '</span>' +
+      '</span>' +
+      '<span class="subject-card__foot">' +
+        '<span class="mini-progress">' +
+          '<span class="mini-progress__row"><span data-progress-label="' + id + '">' + progressLabel(viewed, total) + '</span>' +
+          '<strong data-progress-pct="' + id + '">' + pct + '%</strong></span>' +
+          '<span class="mini-progress__track"><span data-progress-bar="' + id + '" style="width:' + pct + '%"></span></span>' +
+        '</span>' +
+        '<span class="subject-card__go" aria-hidden="true">' + icon('i-arrow-right') + '</span>' +
+      '</span>' +
+      '</a>';
+  }
+
+  function renderHome() {
+    state.baseKey = 'home';
+    state.baseSubjectId = null;
+    document.title = BASE_TITLE;
+
+    var cards = DATA.subjects.map(subjectCardHtml).join('');
+    view.innerHTML = '<div class="page">' +
+      '<header class="topbar">' +
+        '<a class="brand" href="#/" aria-label="Шпора — на главную">' +
+          '<img class="brand__mark" src="./icons/icon-192.png" alt="" width="36" height="36" decoding="async">' +
+          '<span class="brand__name">Шпора</span>' +
+        '</a>' + netPillHtml() +
+      '</header>' +
+      '<section class="hero">' +
+        '<p class="eyebrow">Офлайн-шпаргалка</p>' +
+        '<h1>Шпора</h1>' +
+        '<p class="hero__text">Выберите предмет — внутри вопросы теории и задачи с решениями. Открывается на весь экран и работает без интернета.</p>' +
+      '</section>' +
+      '<div class="subjects">' + cards + '</div>' +
+      (shouldShowInstallTip() ? installTipHtml() : '') +
+      '<footer class="footer">' + swStatusHtml() +
+        '<span class="footer__note">Прогресс сохраняется только на этом устройстве</span>' +
+      '</footer>' +
+      '</div>';
+
+    updateProgressDOM();
+    updateNetDOM();
+  }
+
+  /* --------------------------- Страница предмета -------------------------- */
+
+  function subjectPageText(subject) {
+    var t = (subject.theory || []).length;
+    var p = (subject.practice || []).length;
+    return t + ' ' + plural(t, ['вопрос', 'вопроса', 'вопросов']) + ' теории и ' + p + ' ' + plural(p, ['задача', 'задачи', 'задач']) +
+      ' с решениями. Нажмите на билет — ответ откроется на весь экран.';
+  }
+
+  function ticketHtml(subject, kind, item) {
+    var viewed = isViewed(subject.id, kind, item.n);
+    var label = item.code + '. ' + item.title + (viewed ? ' — просмотрено' : '');
+    return '<a class="ticket ticket--' + kind + (viewed ? ' is-viewed' : '') + '" href="' + itemHash(subject.id, kind, item.n) + '"' +
+      ' data-ticket="' + kind + ':' + item.n + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' +
+      '<span class="ticket__code">' + escapeHtml(item.code) + '</span>' +
+      '<span class="ticket__check" aria-hidden="true">' + icon('i-check') + '</span>' +
+      '</a>';
+  }
+
+  function renderSubject(subject) {
+    state.baseKey = 'subject:' + subject.id;
+    state.baseSubjectId = subject.id;
+    document.title = subject.title + ' — Шпора';
+
+    var theory = subject.theory || [];
+    var practice = subject.practice || [];
+    var p = getProgress(subject);
+    var total = p.theoryTotal + p.practiceTotal;
+    var viewed = p.theoryViewed + p.practiceViewed;
+    var pct = total ? Math.round(viewed / total * 100) : 0;
+    var pctT = p.theoryTotal ? Math.round(p.theoryViewed / p.theoryTotal * 100) : 0;
+    var pctP = p.practiceTotal ? Math.round(p.practiceViewed / p.practiceTotal * 100) : 0;
+    var id = escapeHtml(subject.id);
+    var iconId = subject.icon || 'i-db';
+
+    var ticketsT = theory.map(function (item) { return ticketHtml(subject, 't', item); }).join('');
+    var ticketsP = practice.map(function (item) { return ticketHtml(subject, 'p', item); }).join('');
+
+    view.innerHTML = '<div class="page">' +
+      '<nav class="subnav" aria-label="Навигация">' +
+        '<a class="subnav__back" href="#/" aria-label="Все предметы">' + icon('i-arrow-left') + '<span>Предметы</span></a>' +
+        '<span class="subnav__brand">Шпора</span>' +
+        netPillHtml() +
+      '</nav>' +
+      '<header class="subject-head">' +
+        '<p class="subject-head__badge">' + icon(iconId) + escapeHtml(subject.eyebrow || '') + '</p>' +
+        '<h1>' + escapeHtml(subject.title) + '</h1>' +
+        '<p class="subject-head__text">' + escapeHtml(subjectPageText(subject)) + '</p>' +
+      '</header>' +
+      '<section class="progress-panel" aria-label="Прогресс просмотра">' +
+        '<div class="progress-panel__top">' +
+          '<span class="progress-panel__label">Просмотрено</span>' +
+          '<span class="progress-panel__value"><span data-progress-count="' + id + '">' + viewed + '</span> <small>из ' + total + '</small></span>' +
+        '</div>' +
+        '<span class="progress-track"><span data-progress-bar="' + id + '" style="width:' + pct + '%"></span></span>' +
+        '<div class="progress-parts">' +
+          '<div class="progress-part">' +
+            '<div class="progress-part__row"><span>Теория</span><span><span data-part-viewed="t">' + p.theoryViewed + '</span> / ' + p.theoryTotal + '</span></div>' +
+            '<span class="progress-track"><span data-part-bar="t" style="width:' + pctT + '%"></span></span>' +
+          '</div>' +
+          '<div class="progress-part progress-part--practice">' +
+            '<div class="progress-part__row"><span>Практика</span><span><span data-part-viewed="p">' + p.practiceViewed + '</span> / ' + p.practiceTotal + '</span></div>' +
+            '<span class="progress-track"><span data-part-bar="p" style="width:' + pctP + '%"></span></span>' +
+          '</div>' +
+        '</div>' +
+      '</section>' +
+      '<div class="jump" role="group" aria-label="Перейти к разделу">' +
+        '<button type="button" class="jump__btn" data-jump="theory">Теория <span>' + p.theoryTotal + '</span></button>' +
+        '<button type="button" class="jump__btn" data-jump="practice">Практика <span>' + p.practiceTotal + '</span></button>' +
+      '</div>' +
+      '<section class="ticket-section" id="sec-theory" aria-labelledby="h-theory">' +
+        '<div class="section-head">' +
+          '<div><p class="eyebrow">Раздел 01</p><h2 id="h-theory">Теория</h2></div>' +
+          '<span class="section-head__count">' + p.theoryTotal + ' ' + plural(p.theoryTotal, ['вопрос', 'вопроса', 'вопросов']) + '</span>' +
+        '</div>' +
+        '<div class="ticket-grid">' + ticketsT + '</div>' +
+      '</section>' +
+      '<section class="ticket-section" id="sec-practice" aria-labelledby="h-practice">' +
+        '<div class="section-head">' +
+          '<div><p class="eyebrow eyebrow--practice">Раздел 02</p><h2 id="h-practice">Практика</h2></div>' +
+          '<span class="section-head__count">' + p.practiceTotal + ' ' + plural(p.practiceTotal, ['задача', 'задачи', 'задач']) + '</span>' +
+        '</div>' +
+        '<div class="ticket-grid">' + ticketsP + '</div>' +
+      '</section>' +
+      '<footer class="footer subject-footer">' + swStatusHtml() +
+        '<span class="footer__note">Галочкой отмечаются открытые билеты — прогресс хранится на устройстве</span>' +
+      '</footer>' +
+      '</div>';
+
+    updateProgressDOM();
+    onScrollSpy();
+  }
+
+  /* ---------------------------- Пустой предмет --------------------------- */
+
+  function renderEmpty(subject) {
+    state.baseKey = 'empty:' + subject.id;
+    state.baseSubjectId = null;
+    document.title = subject.title + ' — Шпора';
+
+    view.innerHTML = '<div class="page page--empty">' +
+      '<nav class="subnav" aria-label="Навигация">' +
+        '<a class="subnav__back" href="#/" aria-label="Все предметы">' + icon('i-arrow-left') + '<span>Предметы</span></a>' +
+        '<span class="subnav__brand">Шпора</span>' +
+        netPillHtml() +
+      '</nav>' +
+      '<section class="empty-state">' +
+        '<div class="empty-state__art" aria-hidden="true">' + icon(subject.icon || 'i-sigma') + '</div>' +
+        '<p class="eyebrow">' + escapeHtml(subject.title) + '</p>' +
+        '<h1>' + escapeHtml(subject.emptyTitle || 'Здесь пока пусто') + '</h1>' +
+        '<p class="empty-state__text">' + escapeHtml(subject.emptyText || 'Материалы ещё не добавлены.') + '</p>' +
+        '<a class="btn-primary" href="#/">' + icon('i-arrow-left') + '<span>К другим предметам</span></a>' +
+      '</section>' +
+      '<footer class="footer">' + swStatusHtml() + '</footer>' +
+      '</div>';
+
+    updateNetDOM();
+  }
+
+  function renderNotFound() {
+    state.baseKey = 'notfound';
+    state.baseSubjectId = null;
+    document.title = 'Страница не найдена — Шпора';
+
+    view.innerHTML = '<div class="page">' +
+      '<header class="topbar">' +
+        '<a class="brand" href="#/" aria-label="Шпора — на главную">' +
+          '<img class="brand__mark" src="./icons/icon-192.png" alt="" width="36" height="36" decoding="async">' +
+          '<span class="brand__name">Шпора</span>' +
+        '</a>' + netPillHtml() +
+      '</header>' +
+      '<section class="empty-state">' +
+        '<div class="empty-state__art" aria-hidden="true">' + icon('i-folder') + '</div>' +
+        '<p class="eyebrow">Ошибка 404</p>' +
+        '<h1>Такой страницы нет</h1>' +
+        '<p class="empty-state__text">Возможно, ссылка устарела или в адресе опечатка. Вернитесь на главную и выберите предмет.</p>' +
+        '<a class="btn-primary" href="#/">' + icon('i-arrow-left') + '<span>На главную</span></a>' +
+      '</section>' +
+      '</div>';
+
+    updateNetDOM();
+  }
+
+  /* ------------------------- Обновление прогресса ------------------------- */
+
+  function updateProgressDOM() {
+    DATA.subjects.forEach(function (subject) {
+      var p = getProgress(subject);
+      var total = p.theoryTotal + p.practiceTotal;
+      var viewed = p.theoryViewed + p.practiceViewed;
+      var pct = total ? Math.round(viewed / total * 100) : 0;
+      var sid = subject.id;
+
+      qsa('[data-progress-bar="' + sid + '"]').forEach(function (el) { el.style.width = pct + '%'; });
+      qsa('[data-progress-pct="' + sid + '"]').forEach(function (el) { el.textContent = pct + '%'; });
+      qsa('[data-progress-label="' + sid + '"]').forEach(function (el) { el.textContent = progressLabel(viewed, total); });
+      qsa('[data-progress-count="' + sid + '"]').forEach(function (el) { el.textContent = String(viewed); });
+
+      var pctT = p.theoryTotal ? Math.round(p.theoryViewed / p.theoryTotal * 100) : 0;
+      var pctP = p.practiceTotal ? Math.round(p.practiceViewed / p.practiceTotal * 100) : 0;
+      qsa('[data-part-viewed="t"]').forEach(function (el) { el.textContent = String(p.theoryViewed); });
+      qsa('[data-part-viewed="p"]').forEach(function (el) { el.textContent = String(p.practiceViewed); });
+      qsa('[data-part-bar="t"]').forEach(function (el) { el.style.width = pctT + '%'; });
+      qsa('[data-part-bar="p"]').forEach(function (el) { el.style.width = pctP + '%'; });
+    });
+
+    var subject = state.baseSubjectId ? getSubject(state.baseSubjectId) : null;
+    if (!subject) return;
+    qsa('#view .ticket[data-ticket]').forEach(function (el) {
+      var parts = el.getAttribute('data-ticket').split(':');
+      var kind = parts[0];
+      var n = parseInt(parts[1], 10);
+      var list = listFor(subject, kind);
+      var idx = findItem(list, n);
+      if (idx === -1) return;
+      var item = list[idx];
+      var isSeen = isViewed(subject.id, kind, n);
+      el.classList.toggle('is-viewed', isSeen);
+      var label = item.code + '. ' + item.title + (isSeen ? ' — просмотрено' : '');
+      el.title = label;
+      el.setAttribute('aria-label', label);
+    });
+  }
+
+  /* ----------------------------- Сеть и SW ------------------------------- */
+
+  function updateNetDOM() {
+    var online = navigator.onLine !== false;
+    qsa('[data-net-pill]').forEach(function (el) {
+      el.setAttribute('data-state', online ? 'online' : 'offline');
+      var text = el.querySelector('[data-net-text]');
+      if (text) text.textContent = online ? 'Онлайн' : 'Офлайн';
+    });
+  }
+
+  function setSwStatus(status) {
+    state.swStatus = status;
+    qsa('[data-sw-status]').forEach(function (el) {
+      el.setAttribute('data-state', status);
+      var text = el.querySelector('[data-sw-text]');
+      if (text) text.textContent = swStatusText(status);
+    });
+  }
+
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator) || !/^https?:$/.test(window.location.protocol)) {
+      setSwStatus('unsupported');
+      return;
+    }
+    var started = false;
+    navigator.serviceWorker.register('./sw.js').then(function () {
+      return navigator.serviceWorker.ready;
+    }).then(function () {
+      setSwStatus('ready');
+    }).catch(function () {
+      setSwStatus('failed');
+    });
+    // Если воркер уже управляет страницей с прошлого визита — офлайн-режим готов сразу
+    if (navigator.serviceWorker.controller) setSwStatus('ready');
+    started = true;
+    return started;
+  }
+
+  /* ------------------------------ Роутер ---------------------------------- */
+
+  function parseHash() {
+    var hash = window.location.hash || '#/';
+    var clean = hash.replace(/^#\/?/, '').replace(/\/+$/, '');
+    if (!clean) return { name: 'home' };
+    var parts;
+    try {
+      parts = clean.split('/').map(decodeURIComponent);
+    } catch (e) {
+      return { name: 'notfound' };
+    }
+    if (parts[0] === 's' && parts[1]) {
+      if (parts.length === 2) return { name: 'subject', id: parts[1] };
+      if (parts.length === 4 && (parts[2] === 't' || parts[2] === 'p') && /^\d+$/.test(parts[3])) {
+        return { name: 'item', id: parts[1], kind: parts[2], n: parseInt(parts[3], 10) };
+      }
+    }
+    return { name: 'notfound' };
+  }
+
+  function go(hash, options) {
+    options = options || {};
+    if (window.location.hash === hash) {
+      render();
+      return;
+    }
+    if (options.replace) window.history.replaceState(null, '', hash);
+    else window.history.pushState(null, '', hash);
+    render();
+  }
+
+  function render() {
+    var route = parseHash();
+
+    if (route.name !== 'item') hideToast();
+
+    if (route.name === 'item') {
+      var subject = getSubject(route.id);
+      if (subject && subject.status === 'ready') {
+        var items = listFor(subject, route.kind);
+        var index = findItem(items, route.n);
+        if (index !== -1) {
+          ensureBaseSubject(subject);
+          showReader(subject, route.kind, index);
+          return;
+        }
+        // Несуществующий номер билета — мягко возвращаем на список предмета
+        closeReader();
+        state.readerFromList = false;
+        go(subjectHash(subject.id), { replace: true });
+        return;
+      }
+      closeReader();
+      state.readerFromList = false;
+      renderNotFound();
+      window.scrollTo(0, 0);
+      return;
+    }
+
+    closeReader();
+    state.readerFromList = false;
+
+    if (route.name === 'home') {
+      renderHome();
+      window.scrollTo(0, 0);
+      return;
+    }
+
+    if (route.name === 'subject') {
+      var wanted = getSubject(route.id);
+      if (!wanted) { renderNotFound(); window.scrollTo(0, 0); return; }
+      if (wanted.status === 'ready') {
+        // Список уже на экране (например, мы вернулись из читалки) —
+        // не перерисовываем его, чтобы сохранить позицию прокрутки.
+        if (ensureBaseSubject(wanted)) window.scrollTo(0, 0);
+      } else {
+        renderEmpty(wanted);
+        window.scrollTo(0, 0);
+      }
+      return;
+    }
+
+    renderNotFound();
+    window.scrollTo(0, 0);
+  }
+
+  // Возвращает true, если базовый экран был отрисован заново
+  function ensureBaseSubject(subject) {
+    var key = 'subject:' + subject.id;
+    if (state.baseKey !== key) {
+      renderSubject(subject);
+      return true;
+    }
+    state.baseKey = key;
+    updateProgressDOM();
+    onScrollSpy();
+    return false;
+  }
+
+  var renderQueued = false;
+  function onLocationChange() {
+    if (renderQueued) return;
+    renderQueued = true;
+    window.setTimeout(function () {
+      renderQueued = false;
+      render();
+    }, 0);
+  }
+
+  /* ------------------------------- Reader --------------------------------- */
+
+  var textSize = (function () {
+    var value = parseInt(safeGet(STORE_TEXT), 10);
+    return value >= 0 && value <= 2 ? value : 0;
+  })();
+
+  function applyTextSize() {
+    reader.setAttribute('data-text-size', String(textSize));
+    var label = 'Размер текста: ' + TEXT_SIZE_LABELS[textSize] + '. Нажмите, чтобы изменить';
+    readerAaBtn.setAttribute('aria-label', label);
+    readerAaBtn.title = label;
+  }
+
+  function cycleTextSize() {
+    textSize = (textSize + 1) % 3;
+    safeSet(STORE_TEXT, String(textSize));
+    applyTextSize();
+    showToast('Размер текста: ' + TEXT_SIZE_LABELS[textSize]);
+  }
+
+  function showReader(subject, kind, index) {
+    var items = listFor(subject, kind);
+    var item = items[index];
+    if (!item) return;
+
+    var current = state.current;
+    var isNew = !current || current.subject.id !== subject.id || current.kind !== kind || current.n !== item.n;
+    var wasHidden = reader.hidden;
+
+    state.current = { subject: subject, kind: kind, items: items, index: index, n: item.n, item: item };
+
+    if (wasHidden) state.lastFocus = document.activeElement;
+    reader.hidden = false;
+    reader.setAttribute('data-kind', kind);
+    document.documentElement.classList.add('is-reading');
+
+    markViewed(subject.id, kind, item.n);
+    updateProgressDOM();
+
+    // Пейджер
+    var prev = items[index - 1];
+    var next = items[index + 1];
+    readerPrevBtn.disabled = !prev;
+    readerNextBtn.disabled = !next;
+    if (prev) {
+      readerPrevCode.textContent = prev.code;
+      readerPrevBtn.setAttribute('aria-label', 'Предыдущий: ' + prev.code + ' — ' + prev.title);
+    } else {
+      readerPrevCode.textContent = '—';
+      readerPrevBtn.setAttribute('aria-label', 'Предыдущего билета нет');
+    }
+    if (next) {
+      readerNextCode.textContent = next.code;
+      readerNextBtn.setAttribute('aria-label', 'Следующий: ' + next.code + ' — ' + next.title);
+    } else {
+      readerNextCode.textContent = '—';
+      readerNextBtn.setAttribute('aria-label', 'Следующего билета нет');
+    }
+    readerPos.textContent = (index + 1) + ' / ' + items.length;
+
+    if (isNew) {
+      readerCode.textContent = item.code;
+      readerCount.textContent = (kind === 't' ? 'Теория' : 'Практика') + ' · ' + item.n + ' из ' + items.length;
+      fillReader(subject, kind, item, items.length);
+      readerScroll.scrollTop = 0;
+    }
+
+    if (wasHidden) {
+      reader.classList.remove('is-entering');
+      // Перезапуск анимации появления
+      void reader.offsetWidth;
+      reader.classList.add('is-entering');
+      try { reader.focus({ preventScroll: true }); } catch (e) { reader.focus(); }
+    }
+
+    document.title = item.code + ' · ' + item.title + ' — ' + subject.title;
+  }
+
+  function fillReader(subject, kind, item, total) {
+    var isTheory = kind === 't';
+    var kindLabel = isTheory ? 'Теория' : 'Практика';
+    var noun = isTheory ? 'вопрос' : 'задача';
+
+    var questionHtml;
+    if (isTheory) {
+      questionHtml = '<p class="reader-question">' + renderInline(item.question) + '</p>';
+    } else {
+      questionHtml = '<details class="condition">' +
+        '<summary><span>Условие задачи</span>' + icon('i-chevron-down') + '</summary>' +
+        '<div class="prose prose--condition">' + renderMarkdown(item.question) + '</div>' +
+        '</details>';
+    }
+
+    readerArticle.innerHTML =
+      '<div class="reader-kicker">' +
+        '<span class="pill' + (isTheory ? '' : ' pill--p') + '">' + icon(isTheory ? 'i-book' : 'i-sparkle') + kindLabel + '</span>' +
+        '<span class="reader-kicker__meta">' + escapeHtml(subject.title) + ' · ' + noun + ' ' + item.n + ' из ' + total + '</span>' +
+      '</div>' +
+      '<h1 class="reader-title" id="readerTitle">' + renderInline(item.title) + '</h1>' +
+      questionHtml +
+      '<div class="answer-label" role="heading" aria-level="2">' + (isTheory ? 'Ответ' : 'Решение') + '</div>' +
+      '<div class="prose">' + renderMarkdown(item.answer) + '</div>' +
+      '<div class="reader-end">' +
+        '<button type="button" class="end-btn" data-action="close-reader">' + icon('i-arrow-left') + '<span>К списку билетов</span></button>' +
+      '</div>';
+
+    decorateTables();
+  }
+
+  // Широкие таблицы прокручиваются по горизонтали — добавляем подсказку-затемнение у правого края
+  function updateTableHints() {
+    if (reader.hidden) return;
+    qsa('.table-shell', readerArticle).forEach(function (shell) {
+      var wrap = shell.querySelector('.table-wrap');
+      if (!wrap) return;
+      var scrollable = wrap.clientWidth > 0 && wrap.scrollWidth > wrap.clientWidth + 2;
+      shell.classList.toggle('is-scrollable', scrollable);
+      var atEnd = wrap.scrollLeft + wrap.clientWidth >= wrap.scrollWidth - 2;
+      shell.classList.toggle('is-end', atEnd);
+    });
+  }
+
+  function decorateTables() {
+    qsa('.table-wrap', readerArticle).forEach(function (wrap) {
+      if (wrap.parentNode && wrap.parentNode.classList.contains('table-shell')) return;
+      var shell = document.createElement('div');
+      shell.className = 'table-shell';
+      wrap.parentNode.insertBefore(shell, wrap);
+      shell.appendChild(wrap);
+      wrap.addEventListener('scroll', updateTableHints, { passive: true });
+    });
+    var condition = readerArticle.querySelector('details.condition');
+    if (condition) {
+      condition.addEventListener('toggle', function () {
+        window.requestAnimationFrame(updateTableHints);
+      });
+    }
+    window.requestAnimationFrame(updateTableHints);
+  }
+
+  function closeReader() {
+    if (reader.hidden) {
+      document.documentElement.classList.remove('is-reading');
+      state.current = null;
+      return;
+    }
+    reader.hidden = true;
+    reader.classList.remove('is-entering');
+    document.documentElement.classList.remove('is-reading');
+    state.current = null;
+    var previous = state.lastFocus;
+    state.lastFocus = null;
+    if (previous && previous.isConnected && typeof previous.focus === 'function') {
+      try { previous.focus({ preventScroll: true }); } catch (e) { /* не критично */ }
+    }
+  }
+
+  function readerBack() {
+    var current = state.current;
+    if (!current) return;
+    if (state.readerFromList) {
+      window.history.back();
+    } else {
+      go(subjectHash(current.subject.id), { replace: true });
+    }
+  }
+
+  function stepReader(delta) {
+    var current = state.current;
+    if (!current) return;
+    var nextIndex = current.index + delta;
+    if (nextIndex < 0 || nextIndex >= current.items.length) return;
+    var nextItem = current.items[nextIndex];
+    window.history.replaceState(null, '', itemHash(current.subject.id, current.kind, nextItem.n));
+    showReader(current.subject, current.kind, nextIndex);
+  }
+
+  /* ------------------------------ Markdown -------------------------------- */
+
+  function renderInline(text) {
+    var codes = [];
+    var s = escapeHtml(text);
+    s = s.replace(/`([^`]+)`/g, function (_, code) {
+      codes.push(code);
+      return '\u0000' + (codes.length - 1) + '\u0000';
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\u0000(\d+)\u0000/g, function (_, idx) {
+      return '<code>' + codes[parseInt(idx, 10)] + '</code>';
+    });
+    return s;
+  }
+
+  var LANG_LABELS = {
+    sql: 'SQL', psql: 'psql', postgresql: 'SQL', pgsql: 'SQL', js: 'JavaScript', javascript: 'JavaScript',
+    html: 'HTML', css: 'CSS', bash: 'bash', sh: 'shell', json: 'JSON', text: 'текст', md: 'Markdown'
+  };
+
+  function codeBlockHtml(lang, code) {
+    var key = String(lang || '').toLowerCase();
+    var label = LANG_LABELS[key] || (key ? key.toUpperCase() : 'Код');
+    return '<div class="code-block">' +
+      '<div class="code-head">' +
+        '<span class="code-lang">' + escapeHtml(label) + '</span>' +
+        '<button type="button" class="copy-btn" data-copy aria-label="Скопировать код">' +
+          '<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-copy"></use></svg>' +
+          '<span data-copy-label>Копировать</span>' +
+        '</button>' +
+      '</div>' +
+      '<pre tabindex="0"><code>' + escapeHtml(code) + '</code></pre>' +
+      '</div>';
+  }
+
+  function splitTableRow(line) {
+    var s = line.trim();
+    if (s.charAt(0) === '|') s = s.slice(1);
+    if (s.charAt(s.length - 1) === '|') s = s.slice(0, -1);
+    return s.split('|').map(function (cell) { return cell.trim(); });
+  }
+
+  function isTableSeparator(line) {
+    return /^\s*\|?[\s:|-]+\|?\s*$/.test(line) && line.indexOf('-') !== -1 && line.indexOf('|') !== -1;
+  }
+
+  function isBlockStart(line) {
+    return /^\s*(```|>|#{2,4}\s|!\[|[-*]\s+|\d+[.)]\s+|\|)/.test(line);
+  }
+
+  function renderMarkdown(source) {
+    var lines = String(source || '').replace(/\r\n?/g, '\n').split('\n');
+    var out = [];
+    var i = 0;
+    var n = lines.length;
+
+    while (i < n) {
+      var line = lines[i];
+
+      if (!line.trim()) { i++; continue; }
+
+      // Блок кода ```
+      var fence = line.match(/^```\s*([\w+#.-]*)\s*$/);
+      if (fence) {
+        var lang = fence[1] || '';
+        var code = [];
+        i++;
+        while (i < n && !/^```\s*$/.test(lines[i])) { code.push(lines[i]); i++; }
+        if (i < n) i++;
+        out.push(codeBlockHtml(lang, code.join('\n')));
+        continue;
+      }
+
+      // Изображение отдельной строкой
+      var img = line.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/);
+      if (img) {
+        var url = img[2];
+        if (/^(\.\/|img\/)/.test(url) && url.indexOf('..') === -1) {
+          out.push('<img src="' + escapeHtml(url) + '" alt="' + escapeHtml(img[1]) + '" loading="lazy" decoding="async">');
+        } else {
+          out.push('<p>' + escapeHtml(img[1]) + '</p>');
+        }
+        i++;
+        continue;
+      }
+
+      // Заголовок ### / ####
+      var heading = line.match(/^(#{2,4})\s+(.+?)\s*$/);
+      if (heading) {
+        var level = heading[1].length >= 4 ? 4 : 3;
+        out.push('<h' + level + '>' + renderInline(heading[2]) + '</h' + level + '>');
+        i++;
+        continue;
+      }
+
+      // Врезка > или >!
+      if (/^>/.test(line)) {
+        var quote = [];
+        var warn = false;
+        while (i < n && /^>/.test(lines[i])) {
+          if (/^>!/.test(lines[i])) warn = true;
+          quote.push(lines[i].replace(/^>!?\s?/, ''));
+          i++;
+        }
+        out.push('<div class="callout' + (warn ? ' callout--warn' : '') + '">' +
+          '<span class="callout__icon" aria-hidden="true">' + icon(warn ? 'i-alert' : 'i-info') + '</span>' +
+          '<div class="callout__body">' + renderInline(quote.join(' ').trim()) + '</div>' +
+          '</div>');
+        continue;
+      }
+
+      // Таблица
+      if (line.indexOf('|') !== -1 && i + 1 < n && isTableSeparator(lines[i + 1])) {
+        var header = splitTableRow(line);
+        i += 2;
+        var rows = [];
+        while (i < n && lines[i].indexOf('|') !== -1 && lines[i].trim()) {
+          rows.push(splitTableRow(lines[i]));
+          i++;
+        }
+        var tableHtml = '<div class="table-wrap"><table><thead><tr>' +
+          header.map(function (cell) { return '<th>' + renderInline(cell) + '</th>'; }).join('') +
+          '</tr></thead><tbody>';
+        rows.forEach(function (row) {
+          tableHtml += '<tr>' + row.map(function (cell) { return '<td>' + renderInline(cell) + '</td>'; }).join('') + '</tr>';
+        });
+        tableHtml += '</tbody></table></div>';
+        out.push(tableHtml);
+        continue;
+      }
+
+      // Маркированный список
+      if (/^\s*[-*]\s+/.test(line)) {
+        var ulItems = [];
+        while (i < n && /^\s*[-*]\s+/.test(lines[i])) {
+          ulItems.push(lines[i].replace(/^\s*[-*]\s+/, ''));
+          i++;
+        }
+        out.push('<ul>' + ulItems.map(function (t) { return '<li>' + renderInline(t) + '</li>'; }).join('') + '</ul>');
+        continue;
+      }
+
+      // Нумерованный список
+      if (/^\s*\d+[.)]\s+/.test(line)) {
+        var olItems = [];
+        while (i < n && /^\s*\d+[.)]\s+/.test(lines[i])) {
+          olItems.push(lines[i].replace(/^\s*\d+[.)]\s+/, ''));
+          i++;
+        }
+        out.push('<ol>' + olItems.map(function (t) { return '<li>' + renderInline(t) + '</li>'; }).join('') + '</ol>');
+        continue;
+      }
+
+      // Абзац
+      var para = [line.trim()];
+      i++;
+      while (i < n && lines[i].trim() && !isBlockStart(lines[i])) {
+        para.push(lines[i].trim());
+        i++;
+      }
+      out.push('<p>' + renderInline(para.join(' ')) + '</p>');
+    }
+
+    return out.join('\n');
+  }
+
+  /* ---------------------------- Копирование ------------------------------- */
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.top = '-1000px';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      area.setSelectionRange(0, text.length);
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(area);
+      if (ok) resolve(); else reject(new Error('copy failed'));
+    });
+  }
+
+  var toastTimer = null;
+  function hideToast() {
+    window.clearTimeout(toastTimer);
+    toastEl.classList.remove('is-visible');
+  }
+
+  function showToast(message) {
+    toastEl.textContent = message;
+    toastEl.classList.add('is-visible');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () {
+      toastEl.classList.remove('is-visible');
+    }, 1800);
+  }
+
+  function handleCopy(button) {
+    var block = button.closest('.code-block');
+    if (!block) return;
+    var codeEl = block.querySelector('pre code');
+    if (!codeEl) return;
+    var text = codeEl.textContent;
+
+    function markCopied() {
+      button.classList.add('is-copied');
+      var use = button.querySelector('use');
+      var label = button.querySelector('[data-copy-label]');
+      if (use) use.setAttribute('href', '#i-check');
+      if (label) label.textContent = 'Скопировано';
+      window.setTimeout(function () {
+        button.classList.remove('is-copied');
+        if (use) use.setAttribute('href', '#i-copy');
+        if (label) label.textContent = 'Копировать';
+      }, 1800);
+    }
+
+    copyText(text).then(function () {
+      markCopied();
+      showToast('Код скопирован');
+    }).catch(function () {
+      showToast('Не удалось скопировать');
+    });
+  }
+
+  /* --------------------------- Прокрутка и меню --------------------------- */
+
+  function setActiveJump(target) {
+    qsa('.jump__btn').forEach(function (btn) {
+      var active = btn.getAttribute('data-jump') === target;
+      btn.classList.toggle('is-active', active);
+      if (active) btn.setAttribute('aria-current', 'true');
+      else btn.removeAttribute('aria-current');
+    });
+  }
+
+  function jumpTo(target) {
+    var section = document.getElementById(target === 'practice' ? 'sec-practice' : 'sec-theory');
+    if (!section) return;
+    setActiveJump(target);
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    section.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+  }
+
+  function onScrollSpy() {
+    if (!state.baseKey || state.baseKey.indexOf('subject:') !== 0) return;
+    if (!reader.hidden) return;
+    var theory = document.getElementById('sec-theory');
+    var practice = document.getElementById('sec-practice');
+    if (!theory || !practice) return;
+
+    var threshold = 170;
+    var active;
+    var doc = document.documentElement;
+    var atBottom = window.innerHeight + window.scrollY >= doc.scrollHeight - 4;
+    if (atBottom || practice.getBoundingClientRect().top <= threshold) active = 'practice';
+    else active = 'theory';
+    setActiveJump(active);
+  }
+
+  /* ------------------------------ События --------------------------------- */
+
+  view.addEventListener('click', function (event) {
+    var target = event.target;
+    if (!target || !target.closest) return;
+
+    var dismiss = target.closest('[data-dismiss-tip]');
+    if (dismiss) {
+      safeSet(STORE_TIP, '1');
+      var tip = dismiss.closest('.install-tip');
+      if (tip && tip.parentNode) tip.parentNode.removeChild(tip);
+      return;
+    }
+
+    var jump = target.closest('[data-jump]');
+    if (jump) {
+      jumpTo(jump.getAttribute('data-jump'));
+      return;
+    }
+
+    var ticket = target.closest('[data-ticket]');
+    if (ticket) {
+      // С Ctrl/Cmd/Shift пусть браузер откроет ссылку как обычно
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      event.preventDefault();
+      state.readerFromList = true;
+      go(ticket.getAttribute('href'));
+    }
+  });
+
+  readerBackBtn.addEventListener('click', readerBack);
+  readerAaBtn.addEventListener('click', cycleTextSize);
+
+  readerPrevBtn.addEventListener('click', function () { stepReader(-1); });
+  readerNextBtn.addEventListener('click', function () { stepReader(1); });
+
+  readerArticle.addEventListener('click', function (event) {
+    var target = event.target;
+    if (!target || !target.closest) return;
+    var copyBtn = target.closest('[data-copy]');
+    if (copyBtn) { handleCopy(copyBtn); return; }
+    var closeBtn = target.closest('[data-action="close-reader"]');
+    if (closeBtn) { readerBack(); }
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (reader.hidden) return;
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      readerBack();
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      stepReader(-1);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      stepReader(1);
+    }
+  });
+
+  window.addEventListener('popstate', onLocationChange);
+  window.addEventListener('hashchange', onLocationChange);
+
+  window.addEventListener('online', updateNetDOM);
+  window.addEventListener('offline', updateNetDOM);
+
+  // Синхронизация прогресса между вкладками
+  window.addEventListener('storage', function (event) {
+    if (event.key === STORE_VIEWED) {
+      syncViewed();
+      updateProgressDOM();
+    }
+  });
+
+  var scrollTicking = false;
+  window.addEventListener('scroll', function () {
+    if (scrollTicking) return;
+    scrollTicking = true;
+    window.requestAnimationFrame(function () {
+      scrollTicking = false;
+      onScrollSpy();
+    });
+  }, { passive: true });
+
+  window.addEventListener('resize', function () {
+    if (reader.hidden) onScrollSpy();
+    else updateTableHints();
+  }, { passive: true });
+
+  /* ------------------------------- Запуск --------------------------------- */
+
+  applyTextSize();
+  render();
+  updateNetDOM();
+  registerServiceWorker();
+})();

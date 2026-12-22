@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Шпора — ответы к экзамену</title>
+  <meta name="description" content="Шпора — офлайн-шпаргалка с ответами на теорию и практику. Работает без интернета, устанавливается на экран «Домой».">
+
+  <meta name="theme-color" content="#f3efe6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1210" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Шпора">
+  <meta name="application-name" content="Шпора">
+  <meta name="format-detection" content="telephone=no">
+
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="./css/app.css">
+  <script src="./js/data.js" defer></script>
+  <script src="./js/app.js" defer></script>
+</head>
+<body>
+  <!-- Локальный набор SVG-иконок (спрайт), без внешних запросов -->
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-db" viewBox="0 0 24 24">
+      <ellipse cx="12" cy="5.5" rx="8" ry="3"/>
+      <path d="M4 5.5v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/>
+      <path d="M4 11.5v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/>
+    </symbol>
+    <symbol id="i-sigma" viewBox="0 0 24 24">
+      <path d="M18.5 5.5V4H5.5l6.2 8-6.2 8h13v-1.5"/>
+      <path d="M15.5 15.5v5"/>
+    </symbol>
+    <symbol id="i-book" viewBox="0 0 24 24">
+      <path d="M12 6.5C10.4 5.2 8.3 4.5 5.8 4.5H3.5v13h2.3c2.5 0 4.6.8 6.2 2.2 1.6-1.4 3.7-2.2 6.2-2.2h2.3v-13h-2.3c-2.5 0-4.6.7-6.2 2"/>
+      <path d="M12 6.5v13.2"/>
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24">
+      <path d="M5 12h14"/>
+      <path d="m13 6 6 6-6 6"/>
+    </symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24">
+      <path d="M19 12H5"/>
+      <path d="m11 18-6-6 6-6"/>
+    </symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24">
+      <path d="m9.5 6 6 6-6 6"/>
+    </symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24">
+      <path d="m6 9.5 6 6 6-6"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="m5 12.5 4.6 4.6L19 7.2"/>
+    </symbol>
+    <symbol id="i-close" viewBox="0 0 24 24">
+      <path d="m6 6 12 12"/>
+      <path d="M18 6 6 18"/>
+    </symbol>
+    <symbol id="i-share" viewBox="0 0 24 24">
+      <path d="M12 15V3"/>
+      <path d="m8 7 4-4 4 4"/>
+      <path d="M6 11.5H5.5A1.5 1.5 0 0 0 4 13v6.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V13a1.5 1.5 0 0 0-1.5-1.5H18"/>
+    </symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24">
+      <rect x="9" y="9" width="11.5" height="11.5" rx="2.6"/>
+      <path d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <path d="M10.3 4.2 2.6 17.6a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/>
+      <path d="M12 9.5v4"/>
+      <path d="M12 17h.01"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M12 11v5.5"/>
+      <path d="M12 7.5h.01"/>
+    </symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24">
+      <path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h3.6l2 2.2h7.4a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>
+    </symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24">
+      <path d="M12 3.5 13.8 9l5.7 1.8-5.7 1.9L12 18.2l-1.8-5.5L4.5 10.8 10.2 9Z"/>
+    </symbol>
+  </svg>
+
+  <div id="app">
+    <main id="view" class="view" tabindex="-1"></main>
+  </div>
+
+  <!-- Полноэкранный экран ответа -->
+  <section id="reader" class="reader" role="dialog" aria-modal="true" aria-labelledby="readerTitle" tabindex="-1" data-kind="t" data-text-size="0" hidden>
+    <header class="reader-bar">
+      <div class="reader-bar__inner">
+        <button type="button" class="reader-back" id="readerBack" aria-label="Назад к списку билетов">
+          <svg class="icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg>
+          <span>Назад</span>
+        </button>
+        <div class="reader-bar__center">
+          <span class="reader-code" id="readerCode">Т-1</span>
+          <span class="reader-count" id="readerCount"></span>
+        </div>
+        <button type="button" class="reader-aa" id="readerAa" aria-label="Размер текста: обычный. Нажмите, чтобы увеличить" title="Размер текста">
+          <span aria-hidden="true">Aa</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="reader-scroll" id="readerScroll" tabindex="-1">
+      <article class="reader-article" id="readerArticle" aria-live="off"></article>
+    </div>
+
+    <nav class="reader-nav" aria-label="Переход между билетами">
+      <div class="reader-nav__inner">
+        <button type="button" class="pager pager--prev" id="readerPrev">
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron-right" style="transform:rotate(180deg);transform-origin:center"></use></svg>
+          <span class="pager__text"><small>Предыдущий</small><strong id="readerPrevCode">Т-1</strong></span>
+        </button>
+        <span class="reader-nav__pos" id="readerPos" aria-hidden="true"></span>
+        <button type="button" class="pager pager--next" id="readerNext">
+          <span class="pager__text"><small>Следующий</small><strong id="readerNextCode">Т-2</strong></span>
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+        </button>
+      </div>
+    </nav>
+  </section>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <p class="noscript">Для работы «Шпоры» нужен включённый JavaScript. Включите его в настройках браузера и обновите страницу.</p>
+  </noscript>
+</body>
+</html>

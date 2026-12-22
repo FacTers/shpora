@@ -1,0 +1,26 @@
+{
+  "subjects": [
+    {
+      "id": "databases",
+      "title": "Базы данных",
+      "eyebrow": "ОПБД",
+      "subtitle": "ОПБД · теория и практика",
+      "theme": "green",
+      "status": "ready",
+      "theory": "databases/theory.md",
+      "practice": "databases/practice.md"
+    },
+    {
+      "id": "math",
+      "title": "Высшая математика",
+      "eyebrow": "Математика",
+      "subtitle": "Материалы готовятся",
+      "theme": "amber",
+      "status": "empty",
+      "emptyTitle": "Здесь пока пусто",
+      "emptyText": "Материалы по высшей математике ещё не добавлены. Они появятся здесь, как только будут готовы.",
+      "theory": null,
+      "practice": null
+    }
+  ]
+}
