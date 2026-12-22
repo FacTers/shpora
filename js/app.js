@@ -32,7 +32,8 @@
     readerFromList: false,
     current: null,
     lastFocus: null,
-    swStatus: 'preparing'
+    swStatus: 'preparing',
+    searchQuery: ''
   };
 
   /* ------------------------------ Утилиты -------------------------------- */
@@ -289,6 +290,7 @@
   function renderSubject(subject) {
     state.baseKey = 'subject:' + subject.id;
     state.baseSubjectId = subject.id;
+    state.searchQuery = '';
     document.title = subject.title + ' — Шпора';
 
     var theory = subject.theory || [];
@@ -316,7 +318,15 @@
         '<h1>' + escapeHtml(subject.title) + '</h1>' +
         '<p class="subject-head__text">' + escapeHtml(subjectPageText(subject)) + '</p>' +
       '</header>' +
-      '<section class="progress-panel" aria-label="Прогресс просмотра">' +
+      '<div class="search" role="search">' +
+        '<label class="search__box" for="ticketSearch">' +
+          '<span class="search__icon" aria-hidden="true">' + icon('i-search') + '</span>' +
+          '<input class="search__input" id="ticketSearch" type="search" name="q" placeholder="Поиск по вопросам…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="Поиск по вопросам теории и практики" aria-describedby="searchHint" aria-controls="searchResults" data-search-input>' +
+        '</label>' +
+        '<button type="button" class="search__clear" data-search-clear aria-label="Очистить поиск" title="Очистить поиск" hidden>' + icon('i-close') + '</button>' +
+        '<p class="search__hint" id="searchHint">Ищет по формулировкам вопросов и условиям задач — ответы не учитываются.</p>' +
+      '</div>' +
+      '<section class="progress-panel" aria-label="Прогресс просмотра" data-search-normal>' +
         '<div class="progress-panel__top">' +
           '<span class="progress-panel__label">Просмотрено</span>' +
           '<span class="progress-panel__value"><span data-progress-count="' + id + '">' + viewed + '</span> <small>из ' + total + '</small></span>' +
@@ -333,18 +343,19 @@
           '</div>' +
         '</div>' +
       '</section>' +
-      '<div class="jump" role="group" aria-label="Перейти к разделу">' +
+      '<div class="jump" role="group" aria-label="Перейти к разделу" data-search-normal>' +
         '<button type="button" class="jump__btn" data-jump="theory">Теория <span>' + p.theoryTotal + '</span></button>' +
         '<button type="button" class="jump__btn" data-jump="practice">Практика <span>' + p.practiceTotal + '</span></button>' +
       '</div>' +
-      '<section class="ticket-section" id="sec-theory" aria-labelledby="h-theory">' +
+      '<section class="search-results" id="searchResults" aria-label="Результаты поиска" data-search-results hidden></section>' +
+      '<section class="ticket-section" id="sec-theory" aria-labelledby="h-theory" data-search-normal>' +
         '<div class="section-head">' +
           '<div><p class="eyebrow">Раздел 01</p><h2 id="h-theory">Теория</h2></div>' +
           '<span class="section-head__count">' + p.theoryTotal + ' ' + plural(p.theoryTotal, ['вопрос', 'вопроса', 'вопросов']) + '</span>' +
         '</div>' +
         '<div class="ticket-grid">' + ticketsT + '</div>' +
       '</section>' +
-      '<section class="ticket-section" id="sec-practice" aria-labelledby="h-practice">' +
+      '<section class="ticket-section" id="sec-practice" aria-labelledby="h-practice" data-search-normal>' +
         '<div class="section-head">' +
           '<div><p class="eyebrow eyebrow--practice">Раздел 02</p><h2 id="h-practice">Практика</h2></div>' +
           '<span class="section-head__count">' + p.practiceTotal + ' ' + plural(p.practiceTotal, ['задача', 'задачи', 'задач']) + '</span>' +
@@ -358,6 +369,271 @@
 
     updateProgressDOM();
     onScrollSpy();
+  }
+
+  /* -------------------------- Поиск по вопросам --------------------------- */
+  // В поисковый индекс попадают только заголовок и текст вопроса (условие задачи).
+  // Ответы и решения не индексируются.
+
+  var searchCache = {};
+
+  // Окончания для простого отсечения: «ключи» → «ключ», «базы» → «баз» и т. п.
+  var RU_ENDINGS = [
+    'иями', 'ями', 'ами', 'ией', 'иях', 'ых', 'их',
+    'ях', 'ах', 'ов', 'ев', 'ей', 'ой', 'ый', 'ий', 'ая', 'яя', 'ое', 'ее', 'ые', 'ие',
+    'ым', 'им', 'ом', 'ем', 'ам', 'ям', 'ую', 'юю',
+    'у', 'ю', 'а', 'я', 'ы', 'и', 'е', 'о', 'ь'
+  ];
+
+  function foldText(text) {
+    return String(text || '').toLowerCase().replace(/ё/g, 'е');
+  }
+
+  function stripInlineMarkup(text) {
+    return String(text || '')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/\u00a0/g, ' ');
+  }
+
+  // Markdown вопроса/условия → обычный текст: без разметки, табличных черт и путей к картинкам.
+  function questionToPlain(source) {
+    var lines = String(source || '').replace(/\r\n?/g, '\n').split('\n');
+    var parts = [];
+    var inCode = false;
+    lines.forEach(function (line) {
+      if (/^\s*```/.test(line)) { inCode = !inCode; return; }
+      if (inCode) { parts.push(line); return; }
+      var img = line.match(/^\s*!\[([^\]]*)\]\([^)]*\)\s*$/);
+      if (img) { parts.push(img[1]); return; }
+      if (isTableSeparator(line)) return;
+      if (line.indexOf('|') !== -1) { parts.push(splitTableRow(line).join(' ')); return; }
+      parts.push(line
+        .replace(/^\s*#{1,6}\s+/, '')
+        .replace(/^\s*>!?\s?/, '')
+        .replace(/^\s*[-*]\s+/, '')
+        .replace(/^\s*\d+[.)]\s+/, ''));
+    });
+    return stripInlineMarkup(parts.join('\n')).replace(/\s+/g, ' ').trim();
+  }
+
+  function queryTokens(raw) {
+    return foldText(raw).split(/[^a-zа-я0-9_]+/).filter(function (token) { return token.length > 0; });
+  }
+
+  function tokenVariants(token) {
+    var variants = [token];
+    if (token.length >= 4) {
+      for (var i = 0; i < RU_ENDINGS.length; i++) {
+        var ending = RU_ENDINGS[i];
+        if (token.length - ending.length >= 3 && token.slice(-ending.length) === ending) {
+          variants.push(token.slice(0, -ending.length));
+          break;
+        }
+      }
+    }
+    return variants;
+  }
+
+  function searchEntry(subject, kind, item) {
+    var key = subject.id + ':' + kind + ':' + item.n;
+    if (searchCache[key]) return searchCache[key];
+    var title = stripInlineMarkup(item.title || '').replace(/\s+/g, ' ').trim();
+    var question = questionToPlain(item.question || '');
+    var entry = {
+      item: item,
+      title: title,
+      titleFold: foldText(title),
+      question: question,
+      questionFold: foldText(question)
+    };
+    entry.words = (entry.titleFold + ' ' + entry.questionFold).match(/[a-zа-я0-9_]+/g) || [];
+    searchCache[key] = entry;
+    return entry;
+  }
+
+  // Слово вопроса подходит, если начинается с запроса или его основы:
+  // «ключи» → «ключ» → «ключи», «ключей», «ключевые», но не «включив».
+  function entryMatches(entry, variantsList) {
+    for (var i = 0; i < variantsList.length; i++) {
+      var variants = variantsList[i];
+      var found = false;
+      for (var w = 0; w < entry.words.length && !found; w++) {
+        var word = entry.words[w];
+        for (var j = 0; j < variants.length; j++) {
+          if (word.indexOf(variants[j]) === 0) { found = true; break; }
+        }
+      }
+      if (!found) return false;
+    }
+    return true;
+  }
+
+  // Диапазоны совпадений в начале слов — для подсветки и выбора фрагмента.
+  function findRanges(folded, variants) {
+    if (!variants.length) return [];
+    var ranges = [];
+    var re = /[a-zа-я0-9_]+/g;
+    var match;
+    while ((match = re.exec(folded))) {
+      var word = match[0];
+      var best = 0;
+      for (var i = 0; i < variants.length; i++) {
+        if (variants[i].length > best && word.indexOf(variants[i]) === 0) best = variants[i].length;
+      }
+      if (best > 0) ranges.push([match.index, match.index + best]);
+    }
+    return ranges;
+  }
+
+  function highlightText(text, folded, variants) {
+    var ranges = findRanges(folded, variants);
+    if (!ranges.length) return escapeHtml(text);
+    var html = '';
+    var pos = 0;
+    ranges.forEach(function (range) {
+      html += escapeHtml(text.slice(pos, range[0]));
+      html += '<mark>' + escapeHtml(text.slice(range[0], range[1])) + '</mark>';
+      pos = range[1];
+    });
+    return html + escapeHtml(text.slice(pos));
+  }
+
+  function buildSnippet(entry, variants, limit) {
+    var text = entry.question;
+    if (!text) return '';
+    var folded = entry.questionFold;
+    var ranges = findRanges(folded, variants);
+    var first = ranges.length ? ranges[0][0] : -1;
+
+    var start = 0;
+    if (first > limit * 0.5) {
+      start = Math.max(0, first - Math.floor(limit * 0.35));
+      if (start > 0 && !/\s/.test(text.charAt(start)) && !/\s/.test(text.charAt(start - 1))) {
+        var nextSpace = text.indexOf(' ', start);
+        if (nextSpace !== -1 && nextSpace < first) start = nextSpace + 1;
+      }
+    }
+    var end = Math.min(text.length, start + limit);
+    if (end < text.length) {
+      var lastSpace = text.lastIndexOf(' ', end);
+      if (lastSpace > start + limit * 0.55) end = lastSpace;
+    }
+    var html = highlightText(text.slice(start, end), folded.slice(start, end), variants);
+    return (start > 0 ? '…' : '') + html + (end < text.length ? '…' : '');
+  }
+
+  function searchResultHtml(subject, kind, entry, variants) {
+    var viewed = isViewed(subject.id, kind, entry.item.n);
+    var titleHtml = highlightText(entry.title, entry.titleFold, variants);
+    var snippet = buildSnippet(entry, variants, 180);
+    var label = entry.item.code + '. ' + entry.title + ' — открыть ' + (kind === 't' ? 'ответ' : 'решение');
+    return '<a class="result result--' + kind + (viewed ? ' is-viewed' : '') + '" href="' + itemHash(subject.id, kind, entry.item.n) + '"' +
+      ' data-ticket="' + kind + ':' + entry.item.n + '" data-result aria-label="' + escapeHtml(label) + '">' +
+      '<span class="result__code">' + escapeHtml(entry.item.code) + '</span>' +
+      '<span class="result__body">' +
+        '<span class="result__title">' + titleHtml + '</span>' +
+        (snippet ? '<span class="result__snippet">' + snippet + '</span>' : '') +
+      '</span>' +
+      '<span class="result__viewed" aria-hidden="true">' + icon('i-check') + '</span>' +
+      '<span class="result__go" aria-hidden="true">' + icon('i-chevron-right') + '</span>' +
+      '</a>';
+  }
+
+  function resultGroupHtml(subject, kind, entries, variants) {
+    if (!entries.length) return '';
+    var isTheory = kind === 't';
+    var noun = isTheory ? plural(entries.length, ['вопрос', 'вопроса', 'вопросов']) : plural(entries.length, ['задача', 'задачи', 'задач']);
+    var list = entries.map(function (entry) { return searchResultHtml(subject, kind, entry, variants); }).join('');
+    return '<section class="result-group result-group--' + kind + '" aria-label="' + (isTheory ? 'Теория' : 'Практика') + '">' +
+      '<div class="result-group__head">' +
+        '<span class="eyebrow">' + (isTheory ? 'Теория' : 'Практика') + '</span>' +
+        '<span class="result-group__count">' + entries.length + ' ' + noun + '</span>' +
+      '</div>' +
+      '<div class="result-list">' + list + '</div>' +
+      '</section>';
+  }
+
+  function setSearch(rawQuery) {
+    var subject = state.baseSubjectId ? getSubject(state.baseSubjectId) : null;
+    if (!subject) return;
+    var input = view.querySelector('[data-search-input]');
+    var clearBtn = view.querySelector('.search [data-search-clear]');
+    var resultsEl = view.querySelector('[data-search-results]');
+    if (!resultsEl) return;
+
+    var raw = input ? input.value : rawQuery;
+    if (clearBtn) clearBtn.hidden = !raw;
+    if (input) input.classList.toggle('has-value', !!raw);
+
+    var normal = qsa('[data-search-normal]', view);
+    var query = String(rawQuery || '').replace(/\s+/g, ' ').trim();
+    var tokens = queryTokens(query);
+
+    // Пустой запрос (или запрос из одних знаков) — возвращаем обычный список билетов
+    if (!query || !tokens.length) {
+      state.searchQuery = '';
+      normal.forEach(function (el) { el.hidden = false; });
+      resultsEl.hidden = true;
+      resultsEl.innerHTML = '';
+      onScrollSpy();
+      return;
+    }
+
+    state.searchQuery = query;
+    normal.forEach(function (el) { el.hidden = true; });
+
+    var variantsList = tokens.map(tokenVariants);
+    var flatVariants = [];
+    variantsList.forEach(function (variants) {
+      variants.forEach(function (variant) {
+        if (flatVariants.indexOf(variant) === -1) flatVariants.push(variant);
+      });
+    });
+
+    var theory = [];
+    (subject.theory || []).forEach(function (item) {
+      var entry = searchEntry(subject, 't', item);
+      if (entryMatches(entry, variantsList)) theory.push(entry);
+    });
+    var practice = [];
+    (subject.practice || []).forEach(function (item) {
+      var entry = searchEntry(subject, 'p', item);
+      if (entryMatches(entry, variantsList)) practice.push(entry);
+    });
+
+    var found = theory.length + practice.length;
+    resultsEl.hidden = false;
+
+    if (!found) {
+      resultsEl.innerHTML =
+        '<div class="search-empty" role="status">' +
+          '<div class="search-empty__art" aria-hidden="true">' + icon('i-search') + '</div>' +
+          '<h2>Ничего не найдено</h2>' +
+          '<p>В вопросах теории и условиях задач нет подходящих слов. Попробуйте изменить запрос или проверить раскладку клавиатуры.</p>' +
+          '<button type="button" class="search-empty__clear" data-search-clear>Очистить поиск</button>' +
+        '</div>';
+      return;
+    }
+
+    resultsEl.innerHTML =
+      '<p class="search-summary" role="status" aria-live="polite">' +
+        '<strong>Найдено ' + found + ' ' + plural(found, ['билет', 'билета', 'билетов']) + '</strong>' +
+        '<span>по запросу «' + escapeHtml(query) + '»</span>' +
+      '</p>' +
+      resultGroupHtml(subject, 't', theory, flatVariants) +
+      resultGroupHtml(subject, 'p', practice, flatVariants);
+  }
+
+  function clearSearch(options) {
+    var input = view.querySelector('[data-search-input]');
+    if (input && input.value) input.value = '';
+    setSearch('');
+    if (options && options.focus && input) {
+      try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
+    }
   }
 
   /* ---------------------------- Пустой предмет --------------------------- */
@@ -448,6 +724,11 @@
       var label = item.code + '. ' + item.title + (isSeen ? ' — просмотрено' : '');
       el.title = label;
       el.setAttribute('aria-label', label);
+    });
+
+    qsa('#view .result[data-ticket]').forEach(function (el) {
+      var parts = el.getAttribute('data-ticket').split(':');
+      el.classList.toggle('is-viewed', isViewed(subject.id, parts[0], parseInt(parts[1], 10)));
     });
   }
 
@@ -1033,6 +1314,7 @@
   function onScrollSpy() {
     if (!state.baseKey || state.baseKey.indexOf('subject:') !== 0) return;
     if (!reader.hidden) return;
+    if (state.searchQuery) return;
     var theory = document.getElementById('sec-theory');
     var practice = document.getElementById('sec-practice');
     if (!theory || !practice) return;
@@ -1060,6 +1342,12 @@
       return;
     }
 
+    var clearBtn = target.closest('[data-search-clear]');
+    if (clearBtn) {
+      clearSearch({ focus: true });
+      return;
+    }
+
     var jump = target.closest('[data-jump]');
     if (jump) {
       jumpTo(jump.getAttribute('data-jump'));
@@ -1073,6 +1361,30 @@
       event.preventDefault();
       state.readerFromList = true;
       go(ticket.getAttribute('href'));
+    }
+  });
+
+  view.addEventListener('input', function (event) {
+    var target = event.target;
+    if (!target || !target.matches || !target.matches('[data-search-input]')) return;
+    setSearch(target.value);
+  });
+
+  view.addEventListener('keydown', function (event) {
+    var target = event.target;
+    if (!target || !target.matches || !target.matches('[data-search-input]')) return;
+    if (event.key === 'Escape') {
+      if (target.value) {
+        event.preventDefault();
+        clearSearch({ focus: true });
+      }
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      var firstResult = view.querySelector('[data-search-results] .result');
+      if (firstResult) {
+        state.readerFromList = true;
+        go(firstResult.getAttribute('href'));
+      }
     }
   });
 
