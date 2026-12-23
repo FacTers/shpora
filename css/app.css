@@ -812,6 +812,11 @@ svg {
   opacity: 0.86;
 }
 
+.footer__note--disclaimer {
+  max-width: 52ch;
+  opacity: 0.78;
+}
+
 /* --------------------------- Страница предмета --------------------------- */
 
 .subnav {
@@ -2002,10 +2007,22 @@ svg {
 
 .reader-end {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
   margin-top: 34px;
   padding-top: 22px;
   border-top: 1px solid var(--line);
+}
+
+.reader-disclaimer {
+  max-width: 44ch;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: center;
+  color: var(--muted);
+  opacity: 0.9;
 }
 
 .end-btn {

@@ -6,6 +6,7 @@
 
   var DATA = window.SHPORA_DATA || { subjects: [] };
   var BASE_TITLE = 'Шпора — ответы к экзамену';
+  var DISCLAIMER_TEXT = 'Ответы подготовлены с помощью ИИ и могут содержать ошибки — проверяйте их по учебнику. Автор ответственности не несёт.';
   var STORE_VIEWED = 'shpora:viewed';
   var STORE_TEXT = 'shpora:text-size';
   var STORE_TIP = 'shpora:install-tip-dismissed';
@@ -261,6 +262,7 @@
       (shouldShowInstallTip() ? installTipHtml() : '') +
       '<footer class="footer">' + swStatusHtml() +
         '<span class="footer__note">Прогресс сохраняется только на этом устройстве</span>' +
+        '<span class="footer__note footer__note--disclaimer">' + escapeHtml(DISCLAIMER_TEXT) + '</span>' +
       '</footer>' +
       '</div>';
 
@@ -364,6 +366,7 @@
       '</section>' +
       '<footer class="footer subject-footer">' + swStatusHtml() +
         '<span class="footer__note">Галочкой отмечаются открытые билеты — прогресс хранится на устройстве</span>' +
+        '<span class="footer__note footer__note--disclaimer">' + escapeHtml(DISCLAIMER_TEXT) + '</span>' +
       '</footer>' +
       '</div>';
 
@@ -985,6 +988,7 @@
       '<div class="answer-label" role="heading" aria-level="2">' + (isTheory ? 'Ответ' : 'Решение') + '</div>' +
       '<div class="prose">' + renderMarkdown(item.answer) + '</div>' +
       '<div class="reader-end">' +
+        '<p class="reader-disclaimer">' + escapeHtml(DISCLAIMER_TEXT) + '</p>' +
         '<button type="button" class="end-btn" data-action="close-reader">' + icon('i-arrow-left') + '<span>К списку билетов</span></button>' +
       '</div>';
 

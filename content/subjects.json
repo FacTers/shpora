@@ -14,13 +14,12 @@
       "id": "math",
       "title": "Высшая математика",
       "eyebrow": "Математика",
-      "subtitle": "Материалы готовятся",
+      "subtitle": "Элементы высшей математики · теория и практика",
+      "icon": "i-sigma",
       "theme": "amber",
-      "status": "empty",
-      "emptyTitle": "Здесь пока пусто",
-      "emptyText": "Материалы по высшей математике ещё не добавлены. Они появятся здесь, как только будут готовы.",
-      "theory": null,
-      "practice": null
+      "status": "ready",
+      "theory": "math/theory.md",
+      "practice": "math/practice.md"
     }
   ]
 }
