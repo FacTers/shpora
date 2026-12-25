@@ -83,12 +83,29 @@
   function itemHash(id, kind, n) { return '#/s/' + encodeURIComponent(id) + '/' + kind + '/' + n; }
 
   function listFor(subject, kind) {
-    return subject[kind === 't' ? 'theory' : 'practice'] || [];
+    if (kind === 't') return subject.theory || [];
+    if (kind === 'p') return subject.practice || [];
+    if (kind === 'b') return subject.tickets || [];
+    return [];
   }
 
   function findItem(list, n) {
     for (var i = 0; i < list.length; i++) if (list[i].n === n) return i;
     return -1;
+  }
+
+  // Состав билета: вопрос теории и задачи практики в порядке программы.
+  function ticketItems(subject, ticket) {
+    var theory = subject.theory || [];
+    var practice = subject.practice || [];
+    var parts = [];
+    var theoryIndex = findItem(theory, ticket.theory);
+    if (theoryIndex !== -1) parts.push({ kind: 't', item: theory[theoryIndex], index: 0 });
+    (ticket.practice || []).forEach(function (n, index) {
+      var practiceIndex = findItem(practice, n);
+      if (practiceIndex !== -1) parts.push({ kind: 'p', item: practice[practiceIndex], index: index });
+    });
+    return parts;
   }
 
   /* ------------------------------ Прогресс ------------------------------- */
@@ -126,19 +143,52 @@
     return true;
   }
 
+  // Билет считается просмотренным, когда просмотрены все его части:
+  // так прогресс не зависит от того, открывали билет целиком или по отдельности.
+  function ticketIsViewed(subject, ticket, viewedArr) {
+    var parts = ticketItems(subject, ticket);
+    if (!parts.length) return false;
+    var arr = viewedArr || syncViewed()[subject.id] || [];
+    for (var i = 0; i < parts.length; i++) {
+      if (arr.indexOf(parts[i].kind + parts[i].item.n) === -1) return false;
+    }
+    return true;
+  }
+
+  function entryIsViewed(subject, kind, n) {
+    if (kind === 'b') {
+      var list = listFor(subject, 'b');
+      var index = findItem(list, n);
+      return index !== -1 && ticketIsViewed(subject, list[index]);
+    }
+    return isViewed(subject, kind, n);
+  }
+
   function getProgress(subject) {
     var theory = subject.theory || [];
     var practice = subject.practice || [];
+    var tickets = subject.tickets || [];
     var arr = syncViewed()[subject.id] || [];
-    var tv = 0, pv = 0;
+    var tv = 0, pv = 0, bv = 0;
     theory.forEach(function (item) { if (arr.indexOf('t' + item.n) !== -1) tv++; });
     practice.forEach(function (item) { if (arr.indexOf('p' + item.n) !== -1) pv++; });
+    tickets.forEach(function (ticket) { if (ticketIsViewed(subject, ticket, arr)) bv++; });
     return {
       theoryTotal: theory.length,
       practiceTotal: practice.length,
+      ticketTotal: tickets.length,
       theoryViewed: tv,
-      practiceViewed: pv
+      practiceViewed: pv,
+      ticketViewed: bv
     };
+  }
+
+  function progressCount(p) {
+    return p.theoryTotal + p.practiceTotal + (p.ticketTotal || 0);
+  }
+
+  function progressViewed(p) {
+    return p.theoryViewed + p.practiceViewed + (p.ticketViewed || 0);
   }
 
   function progressLabel(viewed, total) {
@@ -211,16 +261,17 @@
     }
 
     var p = getProgress(subject);
-    var total = p.theoryTotal + p.practiceTotal;
-    var viewed = p.theoryViewed + p.practiceViewed;
+    var total = progressCount(p);
+    var viewed = progressViewed(p);
     var pct = total ? Math.round(viewed / total * 100) : 0;
     var id = escapeHtml(subject.id);
+    var ticketTag = p.ticketTotal ? '<span class="tag">' + icon('i-ticket') + 'Билеты · ' + p.ticketTotal + '</span>' : '';
 
     return '<a class="subject-card subject-card--featured" href="' + subjectHash(subject.id) + '">' +
       icon(subject.icon || 'i-db', 'subject-card__watermark') +
       '<span class="subject-card__top">' +
         '<span class="subject-card__icon">' + icon(subject.icon || 'i-db') + '</span>' +
-        '<span class="subject-card__badge">' + total + ' ' + plural(total, ['билет', 'билета', 'билетов']) + '</span>' +
+        '<span class="subject-card__badge">' + total + ' ' + plural(total, ['материал', 'материала', 'материалов']) + '</span>' +
       '</span>' +
       '<span class="subject-card__eyebrow">' + escapeHtml(subject.eyebrow || '') + '</span>' +
       '<span class="subject-card__title">' + escapeHtml(subject.title) + '</span>' +
@@ -228,6 +279,7 @@
       '<span class="subject-card__tags">' +
         '<span class="tag">' + icon('i-book') + 'Теория · ' + p.theoryTotal + '</span>' +
         '<span class="tag">' + icon('i-sparkle') + 'Практика · ' + p.practiceTotal + '</span>' +
+        ticketTag +
       '</span>' +
       '<span class="subject-card__foot">' +
         '<span class="mini-progress">' +
@@ -256,7 +308,7 @@
       '<section class="hero">' +
         '<p class="eyebrow">Офлайн-шпаргалка</p>' +
         '<h1>Шпора</h1>' +
-        '<p class="hero__text">Выберите предмет — внутри вопросы теории и задачи с решениями. Открывается на весь экран и работает без интернета.</p>' +
+        '<p class="hero__text">Выберите предмет — внутри вопросы теории, задачи и экзаменационные билеты с решениями. Открывается на весь экран и работает без интернета.</p>' +
       '</section>' +
       '<div class="subjects">' + cards + '</div>' +
       (shouldShowInstallTip() ? installTipHtml() : '') +
@@ -275,16 +327,28 @@
   function subjectPageText(subject) {
     var t = (subject.theory || []).length;
     var p = (subject.practice || []).length;
-    return t + ' ' + plural(t, ['вопрос', 'вопроса', 'вопросов']) + ' теории и ' + p + ' ' + plural(p, ['задача', 'задачи', 'задач']) +
-      ' с решениями. Нажмите на билет — ответ откроется на весь экран.';
+    var b = (subject.tickets || []).length;
+    var text = t + ' ' + plural(t, ['вопрос', 'вопроса', 'вопросов']) + ' теории и ' + p + ' ' + plural(p, ['задача', 'задачи', 'задач']) +
+      ' с решениями.';
+    if (b) {
+      text += ' ' + b + ' ' + plural(b, ['экзаменационный билет', 'экзаменационных билета', 'экзаменационных билетов']) +
+        ' — теория и две задачи в каждом.';
+    }
+    return text + ' Нажмите на карточку — ответ откроется на весь экран.';
   }
 
   function ticketHtml(subject, kind, item) {
-    var viewed = isViewed(subject.id, kind, item.n);
+    var viewed = kind === 'b' ? ticketIsViewed(subject, item) : isViewed(subject.id, kind, item.n);
     var label = item.code + '. ' + item.title + (viewed ? ' — просмотрено' : '');
+    var partsHtml = '';
+    if (kind === 'b') {
+      var partCodes = ticketItems(subject, item).map(function (part) { return part.item.code; }).join(' · ');
+      partsHtml = '<span class="ticket__parts">' + escapeHtml(partCodes) + '</span>';
+    }
     return '<a class="ticket ticket--' + kind + (viewed ? ' is-viewed' : '') + '" href="' + itemHash(subject.id, kind, item.n) + '"' +
       ' data-ticket="' + kind + ':' + item.n + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">' +
       '<span class="ticket__code">' + escapeHtml(item.code) + '</span>' +
+      partsHtml +
       '<span class="ticket__check" aria-hidden="true">' + icon('i-check') + '</span>' +
       '</a>';
   }
@@ -297,17 +361,31 @@
 
     var theory = subject.theory || [];
     var practice = subject.practice || [];
+    var tickets = subject.tickets || [];
     var p = getProgress(subject);
-    var total = p.theoryTotal + p.practiceTotal;
-    var viewed = p.theoryViewed + p.practiceViewed;
+    var total = progressCount(p);
+    var viewed = progressViewed(p);
     var pct = total ? Math.round(viewed / total * 100) : 0;
     var pctT = p.theoryTotal ? Math.round(p.theoryViewed / p.theoryTotal * 100) : 0;
     var pctP = p.practiceTotal ? Math.round(p.practiceViewed / p.practiceTotal * 100) : 0;
+    var pctB = p.ticketTotal ? Math.round(p.ticketViewed / p.ticketTotal * 100) : 0;
     var id = escapeHtml(subject.id);
     var iconId = subject.icon || 'i-db';
+    var hasTickets = tickets.length > 0;
 
+    var ticketsB = tickets.map(function (item) { return ticketHtml(subject, 'b', item); }).join('');
     var ticketsT = theory.map(function (item) { return ticketHtml(subject, 't', item); }).join('');
     var ticketsP = practice.map(function (item) { return ticketHtml(subject, 'p', item); }).join('');
+
+    var examSection = hasTickets
+      ? '<section class="ticket-section ticket-section--exam" id="sec-tickets" aria-labelledby="h-tickets" data-search-normal>' +
+          '<div class="section-head">' +
+            '<div><p class="eyebrow eyebrow--exam">Раздел 01</p><h2 id="h-tickets">Билеты</h2></div>' +
+            '<span class="section-head__count">' + p.ticketTotal + ' ' + plural(p.ticketTotal, ['билет', 'билета', 'билетов']) + '</span>' +
+          '</div>' +
+          '<div class="ticket-grid ticket-grid--exam">' + ticketsB + '</div>' +
+        '</section>'
+      : '';
 
     view.innerHTML = '<div class="page">' +
       '<nav class="subnav" aria-label="Навигация">' +
@@ -323,10 +401,10 @@
       '<div class="search" role="search">' +
         '<label class="search__box" for="ticketSearch">' +
           '<span class="search__icon" aria-hidden="true">' + icon('i-search') + '</span>' +
-          '<input class="search__input" id="ticketSearch" type="search" name="q" placeholder="Поиск по вопросам…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="Поиск по вопросам теории и практики" aria-describedby="searchHint" aria-controls="searchResults" data-search-input>' +
+          '<input class="search__input" id="ticketSearch" type="search" name="q" placeholder="Поиск по вопросам и билетам…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="Поиск по вопросам, условиям задач и билетам" aria-describedby="searchHint" aria-controls="searchResults" data-search-input>' +
         '</label>' +
         '<button type="button" class="search__clear" data-search-clear aria-label="Очистить поиск" title="Очистить поиск" hidden>' + icon('i-close') + '</button>' +
-        '<p class="search__hint" id="searchHint">Ищет по формулировкам вопросов и условиям задач — ответы не учитываются.</p>' +
+        '<p class="search__hint" id="searchHint">Ищет по формулировкам вопросов, условиям задач и билетам — ответы не учитываются.</p>' +
       '</div>' +
       '<section class="progress-panel" aria-label="Прогресс просмотра" data-search-normal>' +
         '<div class="progress-panel__top">' +
@@ -334,7 +412,7 @@
           '<span class="progress-panel__value"><span data-progress-count="' + id + '">' + viewed + '</span> <small>из ' + total + '</small></span>' +
         '</div>' +
         '<span class="progress-track"><span data-progress-bar="' + id + '" style="width:' + pct + '%"></span></span>' +
-        '<div class="progress-parts">' +
+        '<div class="progress-parts' + (hasTickets ? ' progress-parts--three' : '') + '">' +
           '<div class="progress-part">' +
             '<div class="progress-part__row"><span>Теория</span><span><span data-part-viewed="t">' + p.theoryViewed + '</span> / ' + p.theoryTotal + '</span></div>' +
             '<span class="progress-track"><span data-part-bar="t" style="width:' + pctT + '%"></span></span>' +
@@ -343,29 +421,37 @@
             '<div class="progress-part__row"><span>Практика</span><span><span data-part-viewed="p">' + p.practiceViewed + '</span> / ' + p.practiceTotal + '</span></div>' +
             '<span class="progress-track"><span data-part-bar="p" style="width:' + pctP + '%"></span></span>' +
           '</div>' +
+          (hasTickets
+            ? '<div class="progress-part progress-part--exam">' +
+                '<div class="progress-part__row"><span>Билеты</span><span><span data-part-viewed="b">' + p.ticketViewed + '</span> / ' + p.ticketTotal + '</span></div>' +
+                '<span class="progress-track"><span data-part-bar="b" style="width:' + pctB + '%"></span></span>' +
+              '</div>'
+            : '') +
         '</div>' +
       '</section>' +
-      '<div class="jump" role="group" aria-label="Перейти к разделу" data-search-normal>' +
+      '<div class="' + (hasTickets ? 'jump jump--three' : 'jump') + '" role="group" aria-label="Перейти к разделу" data-search-normal>' +
+        (hasTickets ? '<button type="button" class="jump__btn" data-jump="tickets">Билеты <span>' + p.ticketTotal + '</span></button>' : '') +
         '<button type="button" class="jump__btn" data-jump="theory">Теория <span>' + p.theoryTotal + '</span></button>' +
         '<button type="button" class="jump__btn" data-jump="practice">Практика <span>' + p.practiceTotal + '</span></button>' +
       '</div>' +
       '<section class="search-results" id="searchResults" aria-label="Результаты поиска" data-search-results hidden></section>' +
+      examSection +
       '<section class="ticket-section" id="sec-theory" aria-labelledby="h-theory" data-search-normal>' +
         '<div class="section-head">' +
-          '<div><p class="eyebrow">Раздел 01</p><h2 id="h-theory">Теория</h2></div>' +
+          '<div><p class="eyebrow">Раздел ' + (hasTickets ? '02' : '01') + '</p><h2 id="h-theory">Теория</h2></div>' +
           '<span class="section-head__count">' + p.theoryTotal + ' ' + plural(p.theoryTotal, ['вопрос', 'вопроса', 'вопросов']) + '</span>' +
         '</div>' +
         '<div class="ticket-grid">' + ticketsT + '</div>' +
       '</section>' +
       '<section class="ticket-section" id="sec-practice" aria-labelledby="h-practice" data-search-normal>' +
         '<div class="section-head">' +
-          '<div><p class="eyebrow eyebrow--practice">Раздел 02</p><h2 id="h-practice">Практика</h2></div>' +
+          '<div><p class="eyebrow eyebrow--practice">Раздел ' + (hasTickets ? '03' : '02') + '</p><h2 id="h-practice">Практика</h2></div>' +
           '<span class="section-head__count">' + p.practiceTotal + ' ' + plural(p.practiceTotal, ['задача', 'задачи', 'задач']) + '</span>' +
         '</div>' +
         '<div class="ticket-grid">' + ticketsP + '</div>' +
       '</section>' +
       '<footer class="footer subject-footer">' + swStatusHtml() +
-        '<span class="footer__note">Галочкой отмечаются открытые билеты — прогресс хранится на устройстве</span>' +
+        '<span class="footer__note">Галочкой отмечаются просмотренные материалы — прогресс хранится на устройстве</span>' +
         '<span class="footer__note footer__note--disclaimer">' + escapeHtml(DISCLAIMER_TEXT) + '</span>' +
       '</footer>' +
       '</div>';
@@ -444,7 +530,16 @@
     var key = subject.id + ':' + kind + ':' + item.n;
     if (searchCache[key]) return searchCache[key];
     var title = stripInlineMarkup(item.title || '').replace(/\s+/g, ' ').trim();
-    var question = questionToPlain(item.question || '');
+    var question;
+    if (kind === 'b') {
+      // Билет ищется по своему названию и по всем вопросам/условиям, которые в него входят.
+      question = ticketItems(subject, item).map(function (part) {
+        var partTitle = stripInlineMarkup(part.item.title || '').replace(/\s+/g, ' ').trim();
+        return partTitle + '. ' + questionToPlain(part.item.question || '');
+      }).join(' ');
+    } else {
+      question = questionToPlain(item.question || '');
+    }
     var entry = {
       item: item,
       title: title,
@@ -529,10 +624,11 @@
   }
 
   function searchResultHtml(subject, kind, entry, variants) {
-    var viewed = isViewed(subject.id, kind, entry.item.n);
+    var viewed = entryIsViewed(subject, kind, entry.item.n);
     var titleHtml = highlightText(entry.title, entry.titleFold, variants);
     var snippet = buildSnippet(entry, variants, 180);
-    var label = entry.item.code + '. ' + entry.title + ' — открыть ' + (kind === 't' ? 'ответ' : 'решение');
+    var action = kind === 'b' ? 'открыть билет' : (kind === 't' ? 'открыть ответ' : 'открыть решение');
+    var label = entry.item.code + '. ' + entry.title + ' — ' + action;
     return '<a class="result result--' + kind + (viewed ? ' is-viewed' : '') + '" href="' + itemHash(subject.id, kind, entry.item.n) + '"' +
       ' data-ticket="' + kind + ':' + entry.item.n + '" data-result aria-label="' + escapeHtml(label) + '">' +
       '<span class="result__code">' + escapeHtml(entry.item.code) + '</span>' +
@@ -548,11 +644,15 @@
   function resultGroupHtml(subject, kind, entries, variants) {
     if (!entries.length) return '';
     var isTheory = kind === 't';
-    var noun = isTheory ? plural(entries.length, ['вопрос', 'вопроса', 'вопросов']) : plural(entries.length, ['задача', 'задачи', 'задач']);
+    var isTicket = kind === 'b';
+    var groupLabel = isTicket ? 'Билеты' : (isTheory ? 'Теория' : 'Практика');
+    var noun = isTicket
+      ? plural(entries.length, ['билет', 'билета', 'билетов'])
+      : (isTheory ? plural(entries.length, ['вопрос', 'вопроса', 'вопросов']) : plural(entries.length, ['задача', 'задачи', 'задач']));
     var list = entries.map(function (entry) { return searchResultHtml(subject, kind, entry, variants); }).join('');
-    return '<section class="result-group result-group--' + kind + '" aria-label="' + (isTheory ? 'Теория' : 'Практика') + '">' +
+    return '<section class="result-group result-group--' + kind + '" aria-label="' + groupLabel + '">' +
       '<div class="result-group__head">' +
-        '<span class="eyebrow">' + (isTheory ? 'Теория' : 'Практика') + '</span>' +
+        '<span class="eyebrow">' + groupLabel + '</span>' +
         '<span class="result-group__count">' + entries.length + ' ' + noun + '</span>' +
       '</div>' +
       '<div class="result-list">' + list + '</div>' +
@@ -596,6 +696,11 @@
       });
     });
 
+    var tickets = [];
+    (subject.tickets || []).forEach(function (item) {
+      var entry = searchEntry(subject, 'b', item);
+      if (entryMatches(entry, variantsList)) tickets.push(entry);
+    });
     var theory = [];
     (subject.theory || []).forEach(function (item) {
       var entry = searchEntry(subject, 't', item);
@@ -607,7 +712,7 @@
       if (entryMatches(entry, variantsList)) practice.push(entry);
     });
 
-    var found = theory.length + practice.length;
+    var found = tickets.length + theory.length + practice.length;
     resultsEl.hidden = false;
 
     if (!found) {
@@ -615,7 +720,7 @@
         '<div class="search-empty" role="status">' +
           '<div class="search-empty__art" aria-hidden="true">' + icon('i-search') + '</div>' +
           '<h2>Ничего не найдено</h2>' +
-          '<p>В вопросах теории и условиях задач нет подходящих слов. Попробуйте изменить запрос или проверить раскладку клавиатуры.</p>' +
+          '<p>В вопросах теории, условиях задач и билетах нет подходящих слов. Попробуйте изменить запрос или проверить раскладку клавиатуры.</p>' +
           '<button type="button" class="search-empty__clear" data-search-clear>Очистить поиск</button>' +
         '</div>';
       return;
@@ -626,6 +731,7 @@
         '<strong>Найдено ' + found + ' ' + plural(found, ['билет', 'билета', 'билетов']) + '</strong>' +
         '<span>по запросу «' + escapeHtml(query) + '»</span>' +
       '</p>' +
+      resultGroupHtml(subject, 'b', tickets, flatVariants) +
       resultGroupHtml(subject, 't', theory, flatVariants) +
       resultGroupHtml(subject, 'p', practice, flatVariants);
   }
@@ -694,8 +800,8 @@
   function updateProgressDOM() {
     DATA.subjects.forEach(function (subject) {
       var p = getProgress(subject);
-      var total = p.theoryTotal + p.practiceTotal;
-      var viewed = p.theoryViewed + p.practiceViewed;
+      var total = progressCount(p);
+      var viewed = progressViewed(p);
       var pct = total ? Math.round(viewed / total * 100) : 0;
       var sid = subject.id;
 
@@ -706,10 +812,13 @@
 
       var pctT = p.theoryTotal ? Math.round(p.theoryViewed / p.theoryTotal * 100) : 0;
       var pctP = p.practiceTotal ? Math.round(p.practiceViewed / p.practiceTotal * 100) : 0;
+      var pctB = p.ticketTotal ? Math.round(p.ticketViewed / p.ticketTotal * 100) : 0;
       qsa('[data-part-viewed="t"]').forEach(function (el) { el.textContent = String(p.theoryViewed); });
       qsa('[data-part-viewed="p"]').forEach(function (el) { el.textContent = String(p.practiceViewed); });
+      qsa('[data-part-viewed="b"]').forEach(function (el) { el.textContent = String(p.ticketViewed); });
       qsa('[data-part-bar="t"]').forEach(function (el) { el.style.width = pctT + '%'; });
       qsa('[data-part-bar="p"]').forEach(function (el) { el.style.width = pctP + '%'; });
+      qsa('[data-part-bar="b"]').forEach(function (el) { el.style.width = pctB + '%'; });
     });
 
     var subject = state.baseSubjectId ? getSubject(state.baseSubjectId) : null;
@@ -722,7 +831,7 @@
       var idx = findItem(list, n);
       if (idx === -1) return;
       var item = list[idx];
-      var isSeen = isViewed(subject.id, kind, n);
+      var isSeen = kind === 'b' ? ticketIsViewed(subject, item) : isViewed(subject.id, kind, n);
       el.classList.toggle('is-viewed', isSeen);
       var label = item.code + '. ' + item.title + (isSeen ? ' — просмотрено' : '');
       el.title = label;
@@ -731,7 +840,7 @@
 
     qsa('#view .result[data-ticket]').forEach(function (el) {
       var parts = el.getAttribute('data-ticket').split(':');
-      el.classList.toggle('is-viewed', isViewed(subject.id, parts[0], parseInt(parts[1], 10)));
+      el.classList.toggle('is-viewed', entryIsViewed(subject, parts[0], parseInt(parts[1], 10)));
     });
   }
 
@@ -788,7 +897,7 @@
     }
     if (parts[0] === 's' && parts[1]) {
       if (parts.length === 2) return { name: 'subject', id: parts[1] };
-      if (parts.length === 4 && (parts[2] === 't' || parts[2] === 'p') && /^\d+$/.test(parts[3])) {
+      if (parts.length === 4 && (parts[2] === 't' || parts[2] === 'p' || parts[2] === 'b') && /^\d+$/.test(parts[3])) {
         return { name: 'item', id: parts[1], kind: parts[2], n: parseInt(parts[3], 10) };
       }
     }
@@ -921,7 +1030,14 @@
     reader.setAttribute('data-kind', kind);
     document.documentElement.classList.add('is-reading');
 
-    markViewed(subject.id, kind, item.n);
+    if (kind === 'b') {
+      // Открытый билет засчитывает все свои части — и сам билет становится просмотренным.
+      ticketItems(subject, item).forEach(function (part) {
+        markViewed(subject.id, part.kind, part.item.n);
+      });
+    } else {
+      markViewed(subject.id, kind, item.n);
+    }
     updateProgressDOM();
 
     // Пейджер
@@ -947,7 +1063,8 @@
 
     if (isNew) {
       readerCode.textContent = item.code;
-      readerCount.textContent = (kind === 't' ? 'Теория' : 'Практика') + ' · ' + item.n + ' из ' + items.length;
+      if (kind === 'b') readerCount.textContent = 'Билет ' + item.n + ' из ' + items.length;
+      else readerCount.textContent = (kind === 't' ? 'Теория' : 'Практика') + ' · ' + item.n + ' из ' + items.length;
       fillReader(subject, kind, item, items.length);
       readerScroll.scrollTop = 0;
     }
@@ -964,6 +1081,10 @@
   }
 
   function fillReader(subject, kind, item, total) {
+    if (kind === 'b') {
+      fillTicketReader(subject, item, total);
+      return;
+    }
     var isTheory = kind === 't';
     var kindLabel = isTheory ? 'Теория' : 'Практика';
     var noun = isTheory ? 'вопрос' : 'задача';
@@ -995,6 +1116,46 @@
     decorateTables();
   }
 
+  // Экзаменационный билет целиком: теория (часть А) и две задачи (часть В).
+  function fillTicketReader(subject, ticket, total) {
+    var parts = ticketItems(subject, ticket);
+    var blocks = parts.map(function (part) {
+      var item = part.item;
+      var isTheory = part.kind === 't';
+      var partLabel = isTheory ? 'Часть А · Теория' : 'Часть В · Задача ' + (part.index + 1);
+      var questionHtml = isTheory
+        ? '<p class="reader-question">' + renderInline(item.question) + '</p>'
+        : '<details class="condition" open>' +
+            '<summary><span>Условие задачи</span>' + icon('i-chevron-down') + '</summary>' +
+            '<div class="prose prose--condition">' + renderMarkdown(item.question) + '</div>' +
+          '</details>';
+      return '<section class="ticket-block ticket-block--' + part.kind + '" data-ticket-part="' + part.kind + ':' + item.n + '">' +
+        '<div class="ticket-block__head">' +
+          '<span class="ticket-block__part">' + partLabel + '</span>' +
+          '<span class="ticket-block__code">' + escapeHtml(item.code) + '</span>' +
+        '</div>' +
+        '<h2 class="ticket-block__title">' + renderInline(item.title) + '</h2>' +
+        questionHtml +
+        '<div class="answer-label" role="heading" aria-level="3">' + (isTheory ? 'Ответ' : 'Решение') + '</div>' +
+        '<div class="prose">' + renderMarkdown(item.answer) + '</div>' +
+      '</section>';
+    }).join('');
+
+    readerArticle.innerHTML =
+      '<div class="reader-kicker">' +
+        '<span class="pill pill--b">' + icon('i-ticket') + 'Билет</span>' +
+        '<span class="reader-kicker__meta">' + escapeHtml(subject.title) + ' · билет ' + ticket.n + ' из ' + total + '</span>' +
+      '</div>' +
+      '<h1 class="reader-title" id="readerTitle">' + escapeHtml(ticket.title) + '</h1>' +
+      blocks +
+      '<div class="reader-end">' +
+        '<p class="reader-disclaimer">' + escapeHtml(DISCLAIMER_TEXT) + '</p>' +
+        '<button type="button" class="end-btn" data-action="close-reader">' + icon('i-arrow-left') + '<span>К списку билетов</span></button>' +
+      '</div>';
+
+    decorateTables();
+  }
+
   // Широкие таблицы прокручиваются по горизонтали — добавляем подсказку-затемнение у правого края
   function updateTableHints() {
     if (reader.hidden) return;
@@ -1017,12 +1178,11 @@
       shell.appendChild(wrap);
       wrap.addEventListener('scroll', updateTableHints, { passive: true });
     });
-    var condition = readerArticle.querySelector('details.condition');
-    if (condition) {
+    qsa('details.condition', readerArticle).forEach(function (condition) {
       condition.addEventListener('toggle', function () {
         window.requestAnimationFrame(updateTableHints);
       });
-    }
+    });
     window.requestAnimationFrame(updateTableHints);
   }
 
@@ -1308,7 +1468,8 @@
   }
 
   function jumpTo(target) {
-    var section = document.getElementById(target === 'practice' ? 'sec-practice' : 'sec-theory');
+    var ids = { tickets: 'sec-tickets', theory: 'sec-theory', practice: 'sec-practice' };
+    var section = document.getElementById(ids[target] || 'sec-theory');
     if (!section) return;
     setActiveJump(target);
     var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1319,16 +1480,20 @@
     if (!state.baseKey || state.baseKey.indexOf('subject:') !== 0) return;
     if (!reader.hidden) return;
     if (state.searchQuery) return;
-    var theory = document.getElementById('sec-theory');
-    var practice = document.getElementById('sec-practice');
-    if (!theory || !practice) return;
+    var keys = ['tickets', 'theory', 'practice'].filter(function (key) {
+      return !!document.getElementById('sec-' + key);
+    });
+    if (!keys.length) return;
 
     var threshold = 170;
-    var active;
     var doc = document.documentElement;
     var atBottom = window.innerHeight + window.scrollY >= doc.scrollHeight - 4;
-    if (atBottom || practice.getBoundingClientRect().top <= threshold) active = 'practice';
-    else active = 'theory';
+    var active = keys[0];
+    keys.forEach(function (key) {
+      var section = document.getElementById('sec-' + key);
+      if (section && section.getBoundingClientRect().top <= threshold) active = key;
+    });
+    if (atBottom) active = keys[keys.length - 1];
     setActiveJump(active);
   }
 

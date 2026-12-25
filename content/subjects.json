@@ -19,7 +19,8 @@
       "theme": "amber",
       "status": "ready",
       "theory": "math/theory.md",
-      "practice": "math/practice.md"
+      "practice": "math/practice.md",
+      "tickets": "math/tickets.json"
     }
   ]
 }

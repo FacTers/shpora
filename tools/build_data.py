@@ -81,6 +81,50 @@ def parse_items(path: Path, expected_kind: str) -> list[dict]:
     return items
 
 
+def parse_tickets(path: Path, theory: list[dict], practice: list[dict]) -> list[dict]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError(f"{path.name}: ожидается JSON-массив билетов")
+
+    theory_by_n = {item["n"]: item for item in theory}
+    practice_by_n = {item["n"]: item for item in practice}
+    tickets: list[dict] = []
+    seen: set[int] = set()
+
+    for index, row in enumerate(raw, 1):
+        if not isinstance(row, dict) or "theory" not in row or "practice" not in row:
+            raise ValueError(f"{path.name}: билет №{index}: нужны поля theory и practice")
+        n = row.get("n", index)
+        if not isinstance(n, int) or n < 1:
+            raise ValueError(f"{path.name}: билет №{index}: номер должен быть положительным целым")
+        if n in seen:
+            raise ValueError(f"{path.name}: билет №{n} встречается дважды")
+        seen.add(n)
+
+        theory_n = row["theory"]
+        practice_ns = row["practice"]
+        if not isinstance(theory_n, int) or theory_n not in theory_by_n:
+            raise ValueError(f"{path.name}: билет №{n}: нет вопроса теории Т-{theory_n}")
+        if not isinstance(practice_ns, list) or len(practice_ns) != 2:
+            raise ValueError(f"{path.name}: билет №{n}: в поле practice должно быть две задачи")
+        for practice_n in practice_ns:
+            if not isinstance(practice_n, int) or practice_n not in practice_by_n:
+                raise ValueError(f"{path.name}: билет №{n}: нет задачи практики П-{practice_n}")
+
+        tickets.append({
+            "n": n,
+            "code": f"Б-{n}",
+            "title": f"Экзаменационный билет №{n}",
+            "theory": theory_n,
+            "practice": list(practice_ns),
+        })
+
+    tickets.sort(key=lambda ticket: ticket["n"])
+    if [ticket["n"] for ticket in tickets] != list(range(1, len(tickets) + 1)):
+        print(f"  ! {path.name}: номера билетов идут не подряд", file=sys.stderr)
+    return tickets
+
+
 def main() -> None:
     config = json.loads((CONTENT / "subjects.json").read_text(encoding="utf-8"))
     subjects = []
@@ -90,8 +134,12 @@ def main() -> None:
         practice = parse_items(CONTENT / meta["practice"], "P") if meta.get("practice") else []
         subject["theory"] = theory
         subject["practice"] = practice
+        tickets = parse_tickets(CONTENT / meta["tickets"], theory, practice) if meta.get("tickets") else []
+        if tickets:
+            subject["tickets"] = tickets
         subjects.append(subject)
-        print(f"{subject['id']}: теория — {len(theory)}, практика — {len(practice)}")
+        ticket_note = f", билеты — {len(tickets)}" if tickets else ""
+        print(f"{subject['id']}: теория — {len(theory)}, практика — {len(practice)}{ticket_note}")
 
     data = {"version": 1, "subjects": subjects}
     payload = json.dumps(data, ensure_ascii=False, indent=2)
